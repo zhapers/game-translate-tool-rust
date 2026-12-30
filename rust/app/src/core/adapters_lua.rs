@@ -3,6 +3,7 @@
 //! hanya mengambil tabel string di kedalaman blok 0. Apply hanya mengganti
 //! span literal string, byte lain (BOM, CRLF, komentar, spasi) identik.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::adapters_base::*;
@@ -17,7 +18,7 @@ enum Kind {
     Name(String),
     Str { bytes: Vec<u8>, quote: Option<u8> },
     Number(String),
-    Punct(String),
+    Punct(&'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -414,15 +415,42 @@ impl<'a> Lexer<'a> {
     }
 
     fn punct(&mut self) -> Kind {
-        for op in ["...", "..", "==", "~=", "<=", ">=", "::", "//", "<<", ">>"] {
+        for op in [
+            "...", "..", "==", "~=", "<=", ">=", "::", "//", "<<", ">>",
+        ] {
             if self.src[self.pos..].starts_with(op.as_bytes()) {
                 self.pos += op.len();
-                return Kind::Punct(op.to_string());
+                return Kind::Punct(op);
             }
         }
         let b = self.src[self.pos];
         self.pos += 1;
-        Kind::Punct((b as char).to_string())
+        Kind::Punct(match b {
+            b'+' => "+",
+            b'-' => "-",
+            b'*' => "*",
+            b'/' => "/",
+            b'%' => "%",
+            b'^' => "^",
+            b'#' => "#",
+            b'&' => "&",
+            b'~' => "~",
+            b'|' => "|",
+            b'<' => "<",
+            b'>' => ">",
+            b'=' => "=",
+            b'(' => "(",
+            b')' => ")",
+            b'{' => "{",
+            b'}' => "}",
+            b'[' => "[",
+            b']' => "]",
+            b';' => ";",
+            b':' => ":",
+            b',' => ",",
+            b'.' => ".",
+            _ => "?",
+        })
     }
 }
 
@@ -547,7 +575,7 @@ impl<'a> Parser<'a> {
     fn is_punct_at(&self, idx: usize, p: &str) -> bool {
         if let Some(t) = self.toks.get(idx) {
             if let Kind::Punct(s) = &t.kind {
-                return s == p;
+                return *s == p;
             }
         }
         false
@@ -584,7 +612,7 @@ impl<'a> Parser<'a> {
                 }
             }
             if let Kind::Punct(p) = &self.toks[self.pos].kind {
-                match p.as_str() {
+                match *p {
                     "(" | "[" | "{" => nest += 1,
                     ")" | "]" | "}" => nest = nest.saturating_sub(1),
                     _ => {}
@@ -641,11 +669,11 @@ impl<'a> Parser<'a> {
                 return;
             }
             let punct = match &self.toks[self.pos].kind {
-                Kind::Punct(p) => Some(p.clone()),
+                Kind::Punct(p) => Some(*p),
                 _ => None,
             };
             if let Some(p) = punct {
-                match p.as_str() {
+                match p {
                     "(" | "[" | "{" => paren += 1,
                     ")" | "]" | "}" => paren -= 1,
                     "=" if paren == 0 => {
@@ -730,11 +758,11 @@ impl<'a> Parser<'a> {
                 }
             }
             let punct = match &self.toks[self.pos].kind {
-                Kind::Punct(p) => Some(p.clone()),
+                Kind::Punct(p) => Some(*p),
                 _ => None,
             };
             if let Some(p) = punct {
-                match p.as_str() {
+                match p {
                     "(" | "[" | "{" => depth += 1,
                     ")" | "]" | "}" => {
                         if depth == 0 {
@@ -809,7 +837,7 @@ impl<'a> Parser<'a> {
             return;
         };
         match &tok.kind {
-            Kind::Punct(p) if p.as_str() == "{" => {
+            Kind::Punct(p) if *p == "{" => {
                 self.parse_table_value(prefix);
             }
             Kind::Name(n) if n == "function" => {
@@ -820,7 +848,7 @@ impl<'a> Parser<'a> {
                 let next_ok = match self.toks.get(next_idx) {
                     None => true,
                     Some(nt) => match &nt.kind {
-                        Kind::Punct(p) if p.as_str() == "," || p.as_str() == ";" || p.as_str() == "}" => true,
+                        Kind::Punct(p) if *p == "," || *p == ";" || *p == "}" => true,
                         _ => {
                             nt.line > tok.line && (top || self.field_start_at(next_idx))
                         }
@@ -862,11 +890,11 @@ impl<'a> Parser<'a> {
         let mut depth = 0i32;
         while self.pos < self.toks.len() {
             let punct = match &self.toks[self.pos].kind {
-                Kind::Punct(p) => Some(p.clone()),
+                Kind::Punct(p) => Some(*p),
                 _ => None,
             };
             if let Some(p) = punct {
-                match p.as_str() {
+                match p {
                     "{" => depth += 1,
                     "}" => {
                         depth -= 1;
@@ -939,11 +967,11 @@ impl<'a> Parser<'a> {
         let mut depth = 1i32;
         while self.pos < self.toks.len() {
             let punct = match &self.toks[self.pos].kind {
-                Kind::Punct(p) => Some(p.clone()),
+                Kind::Punct(p) => Some(*p),
                 _ => None,
             };
             if let Some(p) = punct {
-                match p.as_str() {
+                match p {
                     "[" | "(" | "{" => {
                         depth += 1;
                         self.pos += 1;
@@ -988,7 +1016,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => None,
             },
-            [minus, t] if matches!(&minus.kind, Kind::Punct(p) if p.as_str() == "-") => match &t.kind {
+            [minus, t] if matches!(&minus.kind, Kind::Punct(p) if *p == "-") => match &t.kind {
                 Kind::Number(n) if !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) => {
                     Some(format!("-{n}"))
                 }
@@ -999,18 +1027,18 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn finalize(raw: Vec<RawEntry>) -> Vec<Entry> {
+fn finalize(raw: Vec<RawEntry>, skip_reserved: bool) -> Vec<Entry> {
     // uid ganda: yang terakhir menang dan menempati posisi span terakhir.
-    let mut dedup: Vec<RawEntry> = Vec::new();
-    for e in raw {
-        if let Some(i) = dedup.iter().position(|x| x.uid == e.uid) {
-            dedup.remove(i);
-        }
-        dedup.push(e);
+    let mut last_index: HashMap<String, usize> = HashMap::new();
+    for (i, e) in raw.iter().enumerate() {
+        last_index.insert(e.uid.clone(), i);
     }
     let mut out = Vec::new();
-    for e in dedup {
-        if e.bytes.first() == Some(&238) || e.bytes.first() == Some(&239) {
+    for (i, e) in raw.into_iter().enumerate() {
+        if last_index.get(&e.uid) != Some(&i) {
+            continue;
+        }
+        if skip_reserved && (e.bytes.first() == Some(&238) || e.bytes.first() == Some(&239)) {
             continue;
         }
         let Ok(text) = std::str::from_utf8(&e.bytes) else {
@@ -1027,7 +1055,7 @@ fn finalize(raw: Vec<RawEntry>) -> Vec<Entry> {
     out
 }
 
-fn parse_entries(raw: &[u8], path: Option<&Path>) -> GtResult<Vec<Entry>> {
+fn parse_entries(raw: &[u8], path: Option<&Path>, skip_reserved: bool) -> GtResult<Vec<Entry>> {
     if raw.len() >= 2 && (raw[..2] == [0xff, 0xfe] || raw[..2] == [0xfe, 0xff]) {
         let msg = match path {
             Some(p) => format!(
@@ -1049,7 +1077,7 @@ fn parse_entries(raw: &[u8], path: Option<&Path>) -> GtResult<Vec<Entry>> {
         table_depth: 0,
     };
     parser.parse_chunk();
-    Ok(finalize(parser.entries))
+    Ok(finalize(parser.entries, skip_reserved))
 }
 
 fn entries_to_units(entries: Vec<Entry>) -> Vec<Unit> {
@@ -1082,12 +1110,12 @@ pub fn scan(root: &Path) -> GtResult<Vec<PathBuf>> {
 pub fn extract(path: &Path) -> GtResult<Vec<Unit>> {
     let path = py_path(path);
     let raw = read_file(&path)?;
-    let entries = parse_entries(&raw, Some(path.as_path()))?;
+    let entries = parse_entries(&raw, Some(path.as_path()), true)?;
     Ok(entries_to_units(entries))
 }
 
 pub(crate) fn extract_bytes(raw: &[u8]) -> GtResult<Vec<Unit>> {
-    let entries = parse_entries(raw, None)?;
+    let entries = parse_entries(raw, None, true)?;
     Ok(entries_to_units(entries))
 }
 
@@ -1117,7 +1145,7 @@ fn encode_literal(text: &str, quote: u8) -> Vec<u8> {
 pub fn apply(source: &Path, translations: &StrMap, out: &Path) -> GtResult<usize> {
     let source = py_path(source);
     let raw = read_file(&source)?;
-    let entries = parse_entries(&raw, Some(source.as_path()))?;
+    let entries = parse_entries(&raw, Some(source.as_path()), true)?;
     let mut expected: Vec<(String, String)> = Vec::new();
     let mut parts: Vec<u8> = Vec::new();
     let mut last = 0usize;
@@ -1147,10 +1175,12 @@ pub fn apply(source: &Path, translations: &StrMap, out: &Path) -> GtResult<usize
         false,
         |tmp| write_bytes_fsync(tmp, &parts),
         |tmp| {
-            let got: StrMap = extract(tmp)?
-                .into_iter()
-                .map(|u| (u.uid, u.source))
-                .collect();
+            // Verifikasi memakai semua entri (termasuk yang diawali PUA U+E000..U+FFFF)
+            // karena terjemahan sah bisa diawali byte 0xEE/0xEF.
+            let tmp_path = py_path(tmp);
+            let raw_out = read_file(&tmp_path)?;
+            let all = parse_entries(&raw_out, Some(tmp_path.as_path()), false)?;
+            let got: StrMap = all.into_iter().map(|e| (e.uid, e.text)).collect();
             for (uid, text) in &expected {
                 if got.get(uid) != Some(text) {
                     return Err(GtError::new(format!(
@@ -1364,6 +1394,27 @@ require "z"
         std::fs::write(&path, [0xff, 0xfe, b'T', 0, b'=', 0]).unwrap();
         let err = extract(&path).unwrap_err();
         assert!(err.0.contains("UTF-16 tidak didukung; konversi file ke UTF-8"));
+    }
+
+    #[test]
+    fn apply_fullwidth_target_verifies() {
+        let dir = temp_dir();
+        let path = dir.join("fullwidth.lua");
+        std::fs::write(&path, "STRINGS = {\n  A = \"x\",\n}\n").unwrap();
+        let mut tr = StrMap::new();
+        let target = "\u{FF0C}tes";
+        tr.insert("STRINGS.A".into(), target.into());
+        let out = dir.join("fullwidth.out.lua");
+        assert_eq!(apply(&path, &tr, &out).unwrap(), 1);
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(
+            bytes
+                .windows(target.len())
+                .any(|w| w == target.as_bytes()),
+            "output tidak berisi literal fullwidth"
+        );
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("\"\u{FF0C}tes\""), "{text}");
     }
 
     #[test]
