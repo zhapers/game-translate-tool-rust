@@ -953,7 +953,8 @@ function startAiTranslate(tab){
         let out = null;
         try{
           const res = await runEngine(["ai-translate", reqPath, "--base-url", p.base_url, "--model", p.model,
-            "--api-key-env", "GTRANS_API_KEY", "--source-lang", "en", "--target-lang", tab.locale, "--json"],
+            "--api-key-env", "GTRANS_API_KEY", "--source-lang", "en", "--target-lang", tab.locale,
+            "--timeout", "120", "--json"],
             dirOf(tab.po), 900, p.api_key);
           try{ out = JSON.parse(res.stdout); }catch(_){ out = null; }
           if (!out){
