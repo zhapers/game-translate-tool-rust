@@ -130,6 +130,35 @@ gtrans apply work\project.po -o work\project-out
 > write into the source folder. That is deliberate. Writing directly to the
 > source requires `--in-place` — don't use it without a backup.
 
+## 🛠️ Development
+
+AI agents: read [AGENTS.md](AGENTS.md) first — repo map, exact build
+commands, and the hard rules live there.
+
+```text
+rust/app/        CLI engine (gtrans)
+rust/gui/ui/     Frontend, vanilla HTML/CSS/JS
+rust/gui/src-tauri/  Tauri 2 desktop shell
+rust/skills/     Agent skill for driving the CLI
+rust/*.md        Port map, decisions (ADRs), CLI design, handoff
+```
+
+**Edit on your desktop, build in CI.** Build output is large, so this
+repo is source-only (`target/` and zips are gitignored, never commit
+them):
+
+1. Clone, edit, push to `main`.
+2. GitHub Actions (`windows-portable`) builds the Windows portable zip
+   automatically on every push to `main`.
+3. Download `GT-Review-windows-portable.zip` from the run's **Artifacts**
+   (Actions tab → latest run). Unzip, run `GT-Review.exe`.
+4. Push a tag (`v0.1.0`) for a permanent **GitHub Release** with the zip
+   attached. Artifact = every push, temporary. Release = tagged, kept.
+
+Local build: `cargo test` in `rust/app`, `cargo build --release` in
+`rust/app` and `rust/gui/src-tauri` (decode the icon first — see
+[AGENTS.md](AGENTS.md#icon)).
+
 ## 📊 Status
 
 Honest status, no marketing:
@@ -139,8 +168,9 @@ Honest status, no marketing:
 - ✅ **`--json` on every command** — the agent-native replacement for the old
   MCP server (removed in this rewrite, on purpose).
 - 🚧 **Tauri desktop GUI** — in development.
-- 🚧 **Windows portable release** — built via GitHub Actions, published here
-  when the GUI checkpoint lands.
+- 🚧 **Windows portable release** — CI builds the zip on every push to
+  `main` (Actions → Artifacts); tagged builds become GitHub Releases.
+  First zip awaits a real-PC test.
 - ⏳ **Not yet:** cloud translation providers, more adapters (Unity, Bethesda,
   RPG Maker, Ren'Py…), in-game confirmation across real titles.
 

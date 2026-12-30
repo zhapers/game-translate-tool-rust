@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GT Review</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand"><span class="tick"></span>GT Review</div>
+  <div id="tab-title" class="muted ellipsis"></div>
+  <div class="spacer"></div>
+  <select id="section-select" class="hidden" aria-label="Section"></select>
+  <button id="btn-palette" class="ghost" title="Command palette (Ctrl+K)">Command <kbd>Ctrl+K</kbd></button>
+  <button id="btn-theme" class="ghost" title="Toggle theme">Theme</button>
+</header>
+<div id="progress-line"><div id="progress-fill"></div></div>
+
+<section id="locale-bar" class="hidden">
+  <label>Target language
+    <select id="locale-preset"></select>
+  </label>
+  <input id="locale-code" maxlength="64" size="10" aria-label="Locale code">
+  <span id="locale-hint" class="muted"></span>
+</section>
+
+<section id="toolbar" class="hidden">
+  <button id="btn-save" class="primary">Save</button>
+  <button id="btn-retry" class="hidden">Retry save</button>
+  <button id="btn-export">Export game files...</button>
+  <input id="search" type="search" placeholder="Search text or uid" aria-label="Search text or uid">
+  <div id="chips" role="group" aria-label="Status filter"></div>
+</section>
+
+<nav id="tabstrip" class="hidden"></nav>
+<main id="main"></main>
+
+<footer id="statusbar">
+  <span id="status-badge" class="badge info">Info</span>
+  <span id="status-text" tabindex="0"></span>
+  <span id="dirty-count" class="dirty hidden"></span>
+</footer>
+
+<div id="overlay" class="hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>

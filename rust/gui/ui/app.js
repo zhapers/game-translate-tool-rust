@@ -1,0 +1,852 @@
+"use strict";
+/* GT Review — Tauri frontend, vanilla JS (ponytail: no framework).
+   Contract: GUI writes only delta JSON + gui-pending.json journal, then
+   spawns gtrans engine. Never writes PO or view.json itself. */
+const T = window.__TAURI__;
+const inTauri = !!(T && T.core);
+const invoke = inTauri ? T.core.invoke : null;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = (n) => Number(n || 0).toLocaleString("id-ID");
+const pct1 = (a, b) => (b ? (100 * a / b).toFixed(1).replace(".", ",") : "0,0") + "%";
+const joinPath = (...parts) => parts.filter(Boolean).join("/").replace(/\/{2,}/g, "/").replace(/^([A-Za-z]:)\//, "$1/");
+const dirOf = (p) => { const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")); return i > 0 ? p.slice(0, i) : p; };
+const baseOf = (p) => p.split(/[\\/]/).pop();
+const isAbs = (p) => /^([A-Za-z]:[\\/]|\/)/.test(p);
+const guid = () => crypto.randomUUID ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+  const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16); });
+
+const LOCALES = [["en","English"],["id","Indonesian"],["es","Spanish"],["pt-BR","Portuguese (Brazil)"],
+  ["fr","French"],["de","German"],["it","Italian"],["nl","Dutch"],["ru","Russian"],["pl","Polish"],
+  ["tr","Turkish"],["vi","Vietnamese"],["th","Thai"],["zh-Hans","Chinese (Simplified)"],["ja","Japanese"],
+  ["ko","Korean"],["ar","Arabic"]];
+const STATUS_LABEL = {new:"Pending", translated:"Done", fuzzy:"Fuzzy", "no-translate":"Skipped", "empty-source":"Empty source"};
+const FILTERS = [["all","All"],["new","Pending"],["translated","Done"],["fuzzy","Fuzzy"]];
+
+const state = {
+  tabs: [], active: -1, theme: localStorage.getItem("gt-theme") || "dark",
+  locale: localStorage.getItem("gt-locale") || "id", busy: false,
+  shellStatus: {kind:"info", text:"Create a project, resume an existing view.json, or scan a game folder."},
+  create: {source:"", workspace:"", unpack:true},
+};
+document.documentElement.dataset.theme = state.theme;
+
+/* ---------- bridge ---------- */
+async function readText(p){ return invoke("read_text", {path:p}); }
+async function writeAtomic(p, c){ return invoke("write_text_atomic", {path:p, content:c}); }
+async function exists(p){ return inTauri ? invoke("path_exists", {path:p}) : false; }
+async function runEngine(args, cwd, timeoutSecs){
+  if (!inTauri) throw new Error("Engine needs the Tauri app (browser demo mode).");
+  return invoke("run_engine", {args, cwd: cwd || null, timeoutSecs});
+}
+async function pickFile(filters){
+  if (!inTauri) return null;
+  return T.dialog.open({multiple:false, filters});
+}
+async function pickFiles(){
+  if (!inTauri) return null;
+  return T.dialog.open({multiple:true});
+}
+async function pickDir(){
+  if (!inTauri) return null;
+  return T.dialog.open({directory:true, multiple:false});
+}
+
+/* ---------- status ---------- */
+function setStatus(kind, text){
+  const tab = state.tabs[state.active];
+  if (tab) tab.status = {kind, text}; else state.shellStatus = {kind, text};
+  renderStatus();
+}
+function renderStatus(){
+  const tab = state.tabs[state.active];
+  const s = tab ? tab.status : state.shellStatus;
+  const badge = $("#status-badge");
+  badge.textContent = {info:"Info", working:"Working", success:"Success", failed:"Failed"}[s.kind] || "Info";
+  badge.className = "badge " + s.kind;
+  $("#status-text").textContent = s.text;
+  $("#statusbar").className = s.kind === "success" ? "ok" : s.kind === "failed" ? "fail" : "";
+  const dirty = tab ? dirtyRows(tab).length : 0;
+  const dc = $("#dirty-count");
+  dc.textContent = dirty ? `${dirty} unsaved edit(s)` : "";
+  dc.classList.toggle("hidden", !dirty);
+}
+
+/* ---------- tab model ---------- */
+function dirtyRows(tab){ return tab.rows.filter((r) => r.dirty); }
+function tabTitle(tab){ return `${baseOf(dirOf(tab.viewPath))}/${baseOf(tab.viewPath)}`; }
+function parseView(text, viewPath){
+  const doc = JSON.parse(text);
+  if (!doc || typeof doc !== "object" || doc.schema !== 2) throw new Error("view.json schema must be 2.");
+  const rows = (doc.units || []).map((u, i) => ({
+    idx: i + 1, uid: u.uid ?? "", source: u.source ?? "", target: u.target ?? "",
+    status: (u.status || "new").trim() || "new", flags: u.flags || [], dirty: false,
+  }));
+  const po = doc.po ? (isAbs(doc.po) ? doc.po : joinPath(dirOf(viewPath), doc.po)) : null;
+  return {viewPath, doc, rows, po, locale: doc.locale || "id",
+    hash: /^[0-9a-fA-F]{64}$/.test(doc.po_sha256 || "") ? doc.po_sha256.toLowerCase() : null,
+    filter: "all", search: "", category: "All", selectedUid: rows[0]?.uid || null,
+    layout: "focus", drawer: false, detail: true, pending: null, pendingInvalid: false,
+    status: {kind:"info", text:""}, filtered: rows};
+}
+function counts(tab){
+  const d = tab.doc;
+  return {total: d.total ?? tab.rows.length, translated: d.translated ?? 0,
+          fuzzy: d.fuzzy ?? 0, pending: d.pending ?? 0};
+}
+function categoryOf(uid){
+  const s = uid.toLowerCase();
+  const rules = [["Description",/desc|description|tooltip/],["Dialog",/dialog|dlg|talk|conversation/],
+    ["Tutorial & help",/tutorial|help|hint|guide/],["Quest",/quest|mission|objective/],
+    ["Item",/item|weapon|armor|potion/],["Character",/char|npc|name/],
+    ["Location",/loc|place|map|region/],["Stats & perks",/stat|perk|skill|ability/],
+    ["Menu & UI",/menu|ui|button|label/],["System",/system|error|save|load/]];
+  for (const [name, re] of rules) if (re.test(s)) return name;
+  return "Other";
+}
+function categories(tab){
+  const map = new Map();
+  for (const r of tab.rows){
+    const c = categoryOf(r.uid);
+    if (!map.has(c)) map.set(c, {name:c, total:0, done:0});
+    const e = map.get(c); e.total++;
+    if (r.status === "translated" || r.status === "fuzzy") e.done++;
+  }
+  const order = ["Description","Dialog","Tutorial & help","Quest","Item","Character","Location","Stats & perks","Menu & UI","System","Other"];
+  return [{name:"All", total:tab.rows.length, done:tab.rows.filter(r=>r.status==="translated"||r.status==="fuzzy").length},
+          ...order.filter((n)=>map.has(n)).map((n)=>map.get(n))];
+}
+function applyFilter(tab){
+  const q = tab.search.trim().toLowerCase();
+  tab.filtered = tab.rows.filter((r) =>
+    (tab.filter === "all" || r.status === tab.filter) &&
+    (tab.category === "All" || categoryOf(r.uid) === tab.category) &&
+    (!q || r.source.toLowerCase().includes(q) || r.target.toLowerCase().includes(q) || r.uid.toLowerCase().includes(q)));
+  if (!tab.filtered.some((r) => r.uid === tab.selectedUid)) tab.selectedUid = tab.filtered[0]?.uid || null;
+}
+function selectedRow(tab){ return tab.rows.find((r) => r.uid === tab.selectedUid) || null; }
+function editLocked(tab, row){
+  return !tab.hash || !tab.po || state.busy || tab.pendingInvalid || !!tab.pending ||
+         (row && row.status === "no-translate");
+}
+
+/* ---------- open / journal restore ---------- */
+async function openView(viewPath, focus = true){
+  const existing = state.tabs.findIndex((t) => t.viewPath === viewPath);
+  if (existing >= 0){ state.active = existing; render(); return state.tabs[existing]; }
+  const tab = parseView(await readText(viewPath), viewPath);
+  const dup = state.tabs.findIndex((t) => (tab.po && t.po === tab.po));
+  if (dup >= 0){ state.active = dup; render(); return state.tabs[dup]; }
+  await restorePending(tab);
+  applyFilter(tab);
+  tab.status = tab.pendingInvalid
+    ? {kind:"failed", text:"Pending edits need manual review before editing. Use Reload latest PO to back them up."}
+    : tab.pending
+    ? {kind:"info", text:`${tab.pending.remaining.length} pending edit(s) restored. Retry save, or reload latest PO.`}
+    : !tab.hash
+    ? {kind:"info", text:"Read-only: this view has no po_sha256 snapshot hash."}
+    : {kind:"success", text:`Ready to edit. Rows: ${fmt(tab.rows.length)}.`};
+  state.tabs.push(tab);
+  if (focus) state.active = state.tabs.length - 1;
+  render();
+  return tab;
+}
+async function restorePending(tab){
+  if (!tab.po || !inTauri) return;
+  const editsDir = joinPath(dirOf(tab.po), "edits");
+  const journalPath = joinPath(editsDir, "gui-pending.json");
+  try{
+    if (await exists(journalPath)){
+      const j = JSON.parse(await readText(journalPath));
+      const remaining = (j.Remaining || []).map((e) => ({uid:e.uid, target:e.target}));
+      const uids = new Set(remaining.map((e) => e.uid));
+      if (!remaining.length || uids.size !== remaining.length || (j.Completed + remaining.length !== j.Total && j.Total)){
+        tab.pendingInvalid = true; return;
+      }
+      tab.pending = {baseHash:(j.BaseHash || "").toLowerCase(), remaining,
+                     activePath:j.ActivePath || null, completed:j.Completed || 0, total:j.Total || remaining.length};
+    } else if (await exists(editsDir)){
+      const names = (await invoke("list_dir", {path:editsDir}))
+        .filter((n) => n.endsWith(".json") && !n.endsWith(".result.json"));
+      if (names.length === 1){
+        const batch = JSON.parse(await readText(joinPath(editsDir, names[0])));
+        if (batch.schema === "gtrans.edits/1" && Array.isArray(batch.edits)){
+          tab.pending = {baseHash:(batch.base_po_sha256 || "").toLowerCase(),
+            remaining: batch.edits.map((e) => ({uid:e.uid, target:e.target})),
+            activePath: joinPath(editsDir, names[0]), completed:0, total:batch.edits.length};
+        }
+      } else if (names.length > 1){ tab.pendingInvalid = true; return; }
+    }
+  }catch(e){ tab.pendingInvalid = true; return; }
+  if (tab.pending){
+    const byUid = new Map(tab.rows.map((r) => [r.uid, r]));
+    for (const e of tab.pending.remaining){
+      const row = byUid.get(e.uid);
+      if (row){ row.target = e.target; row.dirty = true; }
+    }
+  }
+}
+
+/* ---------- save: journal + chunked delta + apply-edits ---------- */
+async function saveTab(tab, advance){
+  const edits = tab.pending ? tab.pending.remaining
+    : dirtyRows(tab).map((r) => ({uid:r.uid, target:r.target}));
+  if (!edits.length){ setStatus("info", "Nothing to save."); return; }
+  if (!tab.po || !tab.hash){ setStatus("failed", "Read-only view: no PO snapshot hash."); return; }
+  state.busy = true; render();
+  const editsDir = joinPath(dirOf(tab.po), "edits");
+  const journalPath = joinPath(editsDir, "gui-pending.json");
+  let remaining = edits.slice();
+  let baseHash = tab.pending?.baseHash || tab.hash;
+  const total = tab.pending?.total || edits.length;
+  let completed = tab.pending?.completed || 0;
+  try{
+    while (remaining.length){
+      const chunk = remaining.slice(0, 50);
+      const batchId = guid();
+      const batchPath = joinPath(editsDir, batchId + ".json");
+      await writeAtomic(journalPath, JSON.stringify({
+        BaseHash: baseHash, Remaining: remaining, ActivePath: batchPath,
+        LastCommittedPath: null, Completed: completed, Total: total}));
+      const delta = {schema:"gtrans.edits/1", batch_id:batchId,
+        created_at:new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+        base_po_sha256:baseHash, edits:chunk};
+      await writeAtomic(batchPath, JSON.stringify(delta) + "\n");
+      setStatus("working", `Saving edits... ${completed + chunk.length} of ${total}.`);
+      const res = await runEngine(["apply-edits", tab.po, batchPath, "--view", tab.viewPath, "--json"],
+                                  dirOf(tab.po), 900);
+      let result = null;
+      try{ result = JSON.parse(res.stdout); }catch(_){}
+      if (!result || !["applied","already_applied","recovered"].includes(result.status)){
+        tab.pending = {baseHash, remaining, activePath:batchPath, completed, total};
+        const msg = result?.status === "stale_base"
+          ? "PO changed since this view was made. Reload latest PO; do not edit the batch hash by hand."
+          : result?.status === "rejected"
+          ? "Rejected: " + (result.errors || []).map((e) => `${e.uid}: ${e.message}`).join("; ")
+          : (res.stderr || res.stdout || "apply-edits failed");
+        setStatus("failed", msg);
+        return;
+      }
+      if (result.batch_id !== batchId || result.accepted !== chunk.length ||
+          !/^[0-9a-fA-F]{64}$/.test(result.po_hash || "")){
+        tab.pending = {baseHash, remaining, activePath:batchPath, completed, total};
+        setStatus("failed", "Engine result did not verify (batch/accepted/hash). Journal kept.");
+        return;
+      }
+      await writeAtomic(batchPath + ".done", batchId);
+      completed += chunk.length;
+      remaining = remaining.slice(chunk.length);
+      baseHash = result.po_hash.toLowerCase();
+    }
+    await invoke("remove_file", {path:journalPath}).catch(() => {});
+    tab.pending = null;
+    const fresh = parseView(await readText(tab.viewPath), tab.viewPath);
+    const keepUid = tab.selectedUid;
+    Object.assign(tab, fresh, {filter:tab.filter, search:tab.search, category:tab.category,
+      layout:tab.layout, drawer:tab.drawer, selectedUid:keepUid});
+    applyFilter(tab);
+    if (advance){
+      const i = tab.filtered.findIndex((r) => r.uid === tab.selectedUid);
+      if (i >= 0 && i + 1 < tab.filtered.length) tab.selectedUid = tab.filtered[i + 1].uid;
+    }
+    setStatus("success", `${total} edit(s) saved to project.`);
+  }catch(e){
+    tab.pending = {baseHash, remaining, activePath:null, completed, total};
+    setStatus("failed", String(e.message || e));
+  }finally{ state.busy = false; render(); }
+}
+
+async function reloadLatestPo(tab){
+  if (!tab.po) return;
+  state.busy = true; render();
+  try{
+    const tmpView = joinPath(dirOf(tab.viewPath), `reload-${guid()}.json`);
+    const res = await runEngine(["export-view", tab.po, "-o", tmpView, "--json"], dirOf(tab.po), 300);
+    if (res.code !== 0) throw new Error(res.stderr || res.stdout || "export-view failed");
+    const fresh = parseView(await readText(tmpView), tab.viewPath);
+    if (fresh.po !== tab.po) throw new Error("Reloaded view points at a different PO.");
+    const editsDir = joinPath(dirOf(tab.po), "edits");
+    let backup = null;
+    if (await exists(editsDir)){
+      backup = joinPath(dirOf(tab.po), `edits-backup-${guid()}`);
+      await invoke("move_path", {from:editsDir, to:backup});
+    }
+    await invoke("move_path", {from:tmpView, to:tab.viewPath});
+    Object.assign(tab, fresh, {filter:"all", search:"", category:"All", pending:null, pendingInvalid:false});
+    tab.backupPath = backup;
+    applyFilter(tab);
+    setStatus("success", backup ? `Reloaded latest PO. Old edits backed up to ${backup}.` : "Reloaded latest PO.");
+  }catch(e){ setStatus("failed", String(e.message || e)); }
+  finally{ state.busy = false; render(); }
+}
+
+/* ---------- create / scan / export / archives ---------- */
+function validLocale(code){
+  return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(code) && code.length >= 2 && code.length <= 63;
+}
+async function createProject(reportPath){
+  const {source, workspace, unpack} = state.create;
+  if (!validLocale(state.locale)){ setStatus("failed", `Invalid locale code: ${state.locale}`); return; }
+  if (!source || !workspace){ setStatus("failed", "Pick source and an empty workspace folder first."); return; }
+  state.busy = true; showOverlay(overlayBusy("Preparing project", "Source files stay unchanged. Importing copies text into the workspace."));
+  try{
+    const sources = source.split(";").map((s) => s.trim()).filter(Boolean);
+    const args = [...sources, "--project", workspace, "--locale", state.locale,
+                  unpack ? "--unpack" : "--no-unpack", "--json"];
+    if (reportPath) args.push("--report", reportPath);
+    const res = await runEngine(["import-folder", ...args], null, 900);
+    const report = JSON.parse(await readText(joinPath(workspace, "import.json")));
+    const projects = report.projects || [];
+    const clean = report.state === "ready" && projects.length && !(report.errors || []).length &&
+                  !(report.limits_reached || []).length && !(report.skipped || []).length &&
+                  !report.archive_export_requires_repack;
+    if (clean){
+      hideOverlay();
+      for (const p of projects) await openView(p.view_path, false);
+      state.active = state.tabs.length - projects.length;
+      setStatus("success", `Project ready. ${projects.length} project(s) opened.`);
+    } else {
+      showImportReport(report, res);
+    }
+  }catch(e){ hideOverlay(); setStatus("failed", String(e.message || e)); }
+  finally{ state.busy = false; render(); }
+}
+function showImportReport(report, res){
+  const lines = [`state: ${report.state}`, `projects: ${(report.projects || []).length}`,
+    ...((report.projects || []).map((p) => `  ${p.adapter_id}: ${fmt(p.units)} units, ${fmt(p.files)} files`)),
+    ...((report.skipped || []).map((s) => `skipped: ${s.path} — ${s.reason}`)),
+    ...((report.errors || []).map((s) => `error: ${s.path} — ${s.reason}`)),
+    ...(report.archive_export_requires_repack ? ["Archive export will require repacking."] : []),
+    res && res.stderr ? res.stderr : ""].filter(Boolean).join("\n");
+  const canOpen = report.state === "ready" && (report.projects || []).length &&
+                  !(report.errors || []).length && !(report.limits_reached || []).length;
+  showOverlay(`<div class="card"><h2>Project operation result</h2><pre>${esc(lines)}</pre>
+    <div class="actions"><button id="ov-open" class="primary" ${canOpen ? "" : "disabled"}>Open imported text</button>
+    <button id="ov-cancel">Cancel</button></div></div>`);
+  $("#ov-cancel").onclick = hideOverlay;
+  const open = $("#ov-open");
+  if (open) open.onclick = async () => {
+    hideOverlay();
+    for (const p of report.projects) await openView(p.view_path, false);
+    state.active = state.tabs.length - report.projects.length;
+    render();
+  };
+}
+async function scanGame(){
+  const folder = await pickDir();
+  if (!folder) return;
+  state.busy = true; showOverlay(overlayBusy("Scanning game folder", "Looking for translatable text. Nothing is copied yet."));
+  try{
+    const work = joinPath(state.root, "work", "scan-" + guid().slice(0, 8));
+    await invoke("make_dir", {path:work});
+    const reportPath = joinPath(work, "scan-report.json");
+    const res = await runEngine(["scan", folder, "--out", reportPath], work, 420);
+    const report = JSON.parse(await readText(reportPath));
+    if (report.schema_version !== 1) throw new Error("scan report schema must be 1.");
+    showScanConfirm(folder, work, report, res);
+  }catch(e){ hideOverlay(); setStatus("failed", String(e.message || e)); }
+  finally{ state.busy = false; render(); }
+}
+function showScanConfirm(folder, work, report, res){
+  const cands = (report.candidates || []).map((c) => ({...c,
+    include: !!c.adapter_id && (c.role === "primary" || c.role === "supplemental")}));
+  const incomplete = report.inventory_complete === false;
+  const renderList = () => cands.map((c, i) => `<div class="scan-row">
+      <button data-i="${i}" ${c.adapter_id ? "" : "disabled"}>${c.include ? "Skip" : "Include"}</button>
+      <span class="p" title="${esc(c.rel_path)}">${esc(c.rel_path)}</span>
+      <span class="muted">${esc(c.adapter_id || "no reader")} · ${c.n_entries == null ? "?" : fmt(c.n_entries)}</span>
+    </div>`).join("") || `<div class="scan-row">No candidates.</div>`;
+  showOverlay(`<div class="card"><h2>${incomplete ? "Scan stopped before it finished" :
+      cands.some((c) => c.include) ? "Ready to start translating" : "No translation text selected"}</h2>
+    <p class="muted">${fmt(cands.filter((c) => c.include).length)} of ${fmt(cands.length)} files selected ·
+    ${fmt(report.files_visited)} visited · ${fmt(report.containers_opened)} containers</p>
+    <div class="scan-list" id="scan-list">${renderList()}</div>
+    <div class="actions">
+      ${incomplete ? "" : `<button id="ov-start" class="primary">Start</button>`}
+      <button id="ov-cancel">Cancel</button></div></div>`);
+  $("#scan-list").onclick = (e) => {
+    const b = e.target.closest("button[data-i]"); if (!b) return;
+    const c = cands[Number(b.dataset.i)]; c.include = !c.include;
+    $("#scan-list").innerHTML = renderList();
+  };
+  $("#ov-cancel").onclick = hideOverlay;
+  const start = $("#ov-start");
+  if (start) start.onclick = async () => {
+    const confirmed = {...report, candidates: cands.map(({include, ...c}) => ({...c, include}))};
+    const confirmedPath = joinPath(work, "confirmed-scan.json");
+    await writeAtomic(confirmedPath, JSON.stringify(confirmed, null, 2));
+    const workspace = await pickDir();
+    if (!workspace){ hideOverlay(); return; }
+    state.create = {source: folder, workspace, unpack: true};
+    hideOverlay();
+    await createProject(confirmedPath);
+  };
+}
+async function exportGameFiles(tab){
+  if (!tab.po || dirtyRows(tab).length || tab.pending){ setStatus("failed", "Save all edits before exporting."); return; }
+  const out = await pickDir();
+  if (!out) return;
+  state.busy = true; render();
+  try{
+    let meta = {};
+    const metaPath = tab.po.replace(/\.po$/i, ".meta.json");
+    if (await exists(metaPath)) meta = JSON.parse(await readText(metaPath));
+    const norm = (p) => p.replace(/\\/g, "/").toLowerCase().replace(/\/$/, "");
+    const inside = (a, b) => norm(a) === norm(b) || norm(a).startsWith(norm(b) + "/");
+    for (const protectedPath of [meta.source_root, meta.original_source_root,
+                                 ...(meta.protected_source_files || []).map(dirOf)].filter(Boolean)){
+      if (inside(out, protectedPath) || inside(protectedPath, out))
+        throw new Error(`Export folder overlaps protected source: ${protectedPath}`);
+    }
+    const res = await runEngine(["apply", tab.po, "-o", out, "--json"], dirOf(tab.po), 900);
+    if (res.code !== 0) throw new Error(res.stderr || res.stdout || "apply failed");
+    let n = "";
+    try{ n = `${fmt(JSON.parse(res.stdout).files_written)} file(s). `; }catch(_){}
+    setStatus("success", `Exported to ${out}. ${n}Back up game files before copying these in.`);
+  }catch(e){ setStatus("failed", String(e.message || e)); }
+  finally{ state.busy = false; render(); }
+}
+async function buildArchives(tab){
+  const metaPath = tab.po.replace(/\.po$/i, ".meta.json");
+  const meta = JSON.parse(await readText(metaPath));
+  const workspace = meta.import_workspace;
+  if (!workspace) throw new Error("No import workspace in project meta.");
+  const out = await pickDir();
+  if (!out) return;
+  state.busy = true; showOverlay(overlayBusy("Building archives", "Repacking translated archives. This can take a while."));
+  try{
+    const res = await runEngine(["build-archives", workspace, "--out", out], null, 900);
+    let report = {};
+    try{ report = JSON.parse(res.stdout); }catch(_){}
+    const lines = [`state: ${report.state || res.code}`,
+      ...((report.archives || []).map((a) => `${a.path} (${a.format}, ${fmt(a.members)} members)`)),
+      ...((report.warnings || []).map((w) => `warning: ${w}`)),
+      ...((report.errors || []).map((w) => `error: ${w}`)),
+      "ZIP/Unreal full rebuilds only. No Oodle, encrypted, signed, IoStore, or BA2 support."].join("\n");
+    showOverlay(`<div class="card"><h2>Archive result</h2><pre>${esc(lines)}</pre>
+      <div class="actions"><button id="ov-cancel" class="primary">Close</button></div></div>`);
+    $("#ov-cancel").onclick = hideOverlay;
+  }catch(e){ hideOverlay(); setStatus("failed", String(e.message || e)); }
+  finally{ state.busy = false; render(); }
+}
+
+/* ---------- overlay ---------- */
+function showOverlay(html){ const o = $("#overlay"); o.innerHTML = html; o.classList.remove("hidden"); }
+function hideOverlay(){ const o = $("#overlay"); o.classList.add("hidden"); o.innerHTML = ""; }
+function overlayBusy(title, copy){
+  return `<div class="card"><h2>${esc(title)}</h2><div class="spin"><i></i></div><p class="muted">${esc(copy)}</p></div>`;
+}
+function confirmOverlay(title, copy, confirmLabel){
+  return new Promise((resolve) => {
+    showOverlay(`<div class="card" style="width:min(420px,100%)"><h2>${esc(title)}</h2><p>${esc(copy)}</p>
+      <div class="actions"><button id="ov-no" class="primary">Cancel</button>
+      <button id="ov-yes">${esc(confirmLabel)}</button></div></div>`);
+    $("#ov-no").onclick = () => { hideOverlay(); resolve(false); };
+    $("#ov-yes").onclick = () => { hideOverlay(); resolve(true); };
+    $("#ov-no").focus();
+  });
+}
+
+/* ---------- render ---------- */
+function render(){
+  const tab = state.tabs[state.active];
+  $("#locale-bar").classList.toggle("hidden", state.tabs.length > 0);
+  $("#toolbar").classList.toggle("hidden", !tab);
+  $("#tabstrip").classList.toggle("hidden", !state.tabs.length);
+  $("#tab-title").textContent = tab ? `${tabTitle(tab)} · ${tab.locale}` : "";
+  const c = tab ? counts(tab) : {total:0, translated:0, fuzzy:0, pending:0};
+  $("#progress-fill").style.width = c.total ? (100 * (c.translated + c.fuzzy) / c.total) + "%" : "0";
+  if (tab){
+    const chipCounts = {all:c.total, new:c.pending, translated:c.translated, fuzzy:c.fuzzy};
+    $("#chips").innerHTML = FILTERS.map(([key, label]) =>
+      `<button data-filter="${key}" class="${tab.filter === key ? "on" : ""}">${label}<span class="n">${fmt(chipCounts[key])}</span></button>`).join("");
+    const dirty = dirtyRows(tab).length;
+    const save = $("#btn-save");
+    save.textContent = dirty ? `Save (${dirty})` : "Save";
+    save.disabled = state.busy || (!dirty && !tab.pending) || !tab.hash;
+    $("#btn-retry").classList.toggle("hidden", !tab.pending);
+    $("#btn-retry").disabled = state.busy;
+    $("#btn-export").disabled = state.busy || !!dirty || !!tab.pending || !tab.po;
+    if (document.activeElement !== $("#search")) $("#search").value = tab.search;
+    const cats = categories(tab);
+    const sel = $("#section-select");
+    sel.classList.toggle("hidden", cats.length <= 2);
+    sel.innerHTML = cats.map((x) => `<option ${x.name === tab.category ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+  } else $("#section-select").classList.add("hidden");
+  $("#tabstrip").innerHTML = state.tabs.map((t, i) =>
+    `<div class="tab ${i === state.active ? "on" : ""}" data-tab="${i}" title="${esc(t.viewPath)}">
+       ${dirtyRows(t).length ? '<span class="dot">•</span>' : ""}<span class="ellipsis">${esc(tabTitle(t))}</span>
+       <span class="muted">${esc(t.locale)}</span><button class="x" data-close="${i}" aria-label="Close tab">×</button></div>`).join("");
+  $("#main").innerHTML = tab ? workbenchHtml(tab) : emptyHtml();
+  if (tab) bindWorkbench(tab); else bindEmpty();
+  renderStatus();
+}
+function emptyHtml(){
+  const c = state.create;
+  return `<div class="empty"><div class="empty-inner">
+    <h1>Create a translation project</h1>
+    <p class="muted">Pick game text, choose an empty workspace, then review and edit translations here.
+    Source files stay unchanged.</p>
+    <div class="field"><label for="src">Source folder or files</label>
+      <div class="row"><input id="src" value="${esc(c.source)}" placeholder="Game folder, or files separated by ;">
+      <button id="src-folder">Folder...</button><button id="src-files">Files...</button></div></div>
+    <div class="field"><label for="ws">Empty workspace</label>
+      <div class="row"><input id="ws" value="${esc(c.workspace)}" placeholder="New empty folder for the project">
+      <button id="ws-browse">Browse...</button></div></div>
+    <label class="check"><input type="checkbox" id="unpack" ${c.unpack ? "checked" : ""}>
+      Unpack supported archives</label>
+    <div class="actions">
+      <button id="btn-create" class="primary" ${state.busy ? "disabled" : ""}>Create project</button>
+      <button id="btn-resume">Resume existing</button>
+      <button id="btn-scan">Find files in game...</button>
+    </div></div></div>`;
+}
+function bindEmpty(){
+  const sync = () => { state.create.source = $("#src").value; state.create.workspace = $("#ws").value;
+                       state.create.unpack = $("#unpack").checked; };
+  $("#src-folder").onclick = async () => { const p = await pickDir(); if (p){ $("#src").value = p; sync(); } };
+  $("#src-files").onclick = async () => { const p = await pickFiles();
+    if (p && p.length){ $("#src").value = p.join("; "); sync(); } };
+  $("#ws-browse").onclick = async () => { const p = await pickDir(); if (p){ $("#ws").value = p; sync(); } };
+  $("#btn-create").onclick = () => { sync(); createProject(); };
+  $("#btn-resume").onclick = resumeExisting;
+  $("#btn-scan").onclick = scanGame;
+}
+async function resumeExisting(){
+  const p = await pickFile([{name:"view.json", extensions:["json"]}]);
+  if (!p) return;
+  try{ await openView(p); }catch(e){ setStatus("failed", String(e.message || e)); }
+}
+function agentPrompt(tab){
+  return `Use the gtrans CLI for PO "${tab.po || ""}". Translate English source text into locale ${tab.locale}. ` +
+    `Run: gtrans export-view "${tab.po || ""}" -o view.json --json, read pending units, write edit deltas ` +
+    `(schema gtrans.edits/1, max 50 edits per batch, base_po_sha256 from view.json), then ` +
+    `gtrans apply-edits "${tab.po || ""}" <delta.json> --view view.json --json and gtrans validate "${tab.po || ""}" --json. ` +
+    `Preserve placeholders and no-translate units. Report validation results. Do not run apply or modify source game files.`;
+}
+function workbenchHtml(tab){
+  const c = counts(tab);
+  const row = selectedRow(tab);
+  const cats = categories(tab);
+  const showCats = tab.layout === "dock" && cats.length > 2;
+  return `
+  <div class="wb-head">
+    <select id="layout" aria-label="Layout">
+      ${[["focus","Focus Stream"],["split","Split-Deck"],["dock","Dock"]].map(([v,l]) =>
+        `<option value="${v}" ${tab.layout === v ? "selected" : ""}>${l}</option>`).join("")}
+    </select>
+    <span>Project target: <strong>${esc(tab.locale)}</strong></span>
+    <span class="prog">${fmt(c.translated + c.fuzzy)} of ${fmt(c.total)} · ${pct1(c.translated + c.fuzzy, c.total)}</span>
+    <span class="spacer"></span>
+    <button id="btn-drawer" class="ghost">${tab.drawer ? "Hide project" : "Project / agent"}</button>
+  </div>
+  ${tab.pending || tab.pendingInvalid ? `<div class="banner">
+      <span>${tab.pendingInvalid ? "Pending edits are inconsistent and need review." :
+        `${tab.pending.remaining.length} pending edit(s) not yet applied to the PO.`}</span>
+      <span class="spacer"></span>
+      ${tab.pending ? `<button id="btn-retry2" class="primary">Retry save</button>` : ""}
+      <button id="btn-reload">Reload latest PO...</button></div>` : ""}
+  ${tab.drawer ? `<div class="drawer">
+      <div class="path">Work folder: ${esc(dirOf(tab.viewPath))}</div>
+      <div class="path">PO: ${esc(tab.po || "(none)")}</div>
+      ${tab.backupPath ? `<div class="path">Recovery backup: ${esc(tab.backupPath)}</div>` : ""}
+      <label class="muted" for="agent-prompt">External agent prompt (CLI)</label>
+      <textarea id="agent-prompt" readonly>${esc(agentPrompt(tab))}</textarea>
+      <div class="actions">
+        <button id="btn-open-folder">Open in Explorer</button>
+        <button id="btn-archives">Build archives...</button>
+      </div></div>` : ""}
+  <div class="workbench ${tab.layout === "split" ? "split" : ""}">
+    ${showCats ? `<div class="cat-drawer">${cats.map((x) =>
+      `<button class="cat ${x.name === tab.category ? "on" : ""}" data-cat="${esc(x.name)}">
+        ${esc(x.name)} <span class="muted num">${fmt(x.done)}/${fmt(x.total)}</span>
+        <span class="bar"><i style="width:${x.total ? 100 * x.done / x.total : 0}%"></i></span></button>`).join("")}</div>` : ""}
+    <div class="queue-wrap"><div class="queue" id="queue" tabindex="0" aria-label="Translation units">
+      <div class="queue-inner" id="queue-inner"></div></div></div>
+    <div class="editor" id="editor">${editorHtml(tab, row)}</div>
+  </div>`;
+}
+function tokensOf(source){
+  return [...new Set(source.match(/\{[^}]*\}|%\d*\$?[sdif]|<[^>]+>/g) || [])];
+}
+function editorHtml(tab, row){
+  if (!row) return `<div class="no-data"><strong>No data in this tab</strong>
+    <span>${esc(tab.status.text)}</span></div>`;
+  const locked = editLocked(tab, row);
+  const tokens = tokensOf(row.source);
+  const preview = row.target.replace(/<[^>]+>/g, "");
+  return `
+    <div style="display:flex;gap:10px;align-items:baseline">
+      <strong>Translation studio</strong><span class="uid">${esc(row.uid)}</span>
+      <span class="st ${STATUS_LABEL[row.status] ? row.status : "other"}">${esc(STATUS_LABEL[row.status] || row.status)}</span>
+      ${row.dirty ? '<span class="unsaved">Unsaved</span>' : ""}
+    </div>
+    <label>Source</label>
+    <div class="srcbox">${esc(row.source) || '<span class="muted">(empty)</span>'}</div>
+    <label for="target">Translation ${locked ? "(locked)" : "(draft until saved)"}</label>
+    <textarea id="target" ${locked ? "disabled" : ""} placeholder="Not translated">${esc(row.target)}</textarea>
+    ${tokens.length ? `<div class="tokens">${tokens.map((t, i) =>
+      `<button data-token="${esc(t)}" ${locked ? "disabled" : ""} title="Insert token${i < 4 ? ` (Alt+${i + 1})` : ""}">${esc(t)}</button>`).join("")}</div>` : ""}
+    <div class="preview-wrap"><label>Preview (approximation)</label>
+      <div class="preview" id="preview">${esc(preview) || '<span class="muted">—</span>'}</div></div>
+    <div class="actions">
+      <button id="btn-copy-src" ${locked ? "disabled" : ""}>Copy source to target</button>
+      <span class="spacer"></span>
+      <button id="btn-save-next" class="primary" ${locked || state.busy ? "disabled" : ""}>Save and next</button>
+    </div>`;
+}
+const ROW_H = 66;
+function renderQueue(tab){
+  const q = $("#queue"), inner = $("#queue-inner");
+  if (!q || !inner) return;
+  const rows = tab.filtered;
+  inner.style.height = rows.length * ROW_H + "px";
+  const start = Math.max(0, Math.floor(q.scrollTop / ROW_H) - 4);
+  const end = Math.min(rows.length, start + Math.ceil(q.clientHeight / ROW_H) + 8);
+  inner.innerHTML = rows.slice(start, end).map((r, i) => `
+    <div class="row-card ${r.uid === tab.selectedUid ? "sel" : ""}" data-uid="${esc(r.uid)}"
+         style="top:${(start + i) * ROW_H}px;height:${ROW_H}px">
+      <div class="meta"><span class="uid">${r.idx}. ${esc(r.uid)}</span>
+        ${r.dirty ? '<span class="unsaved">Unsaved</span>' : ""}
+        <span class="st ${STATUS_LABEL[r.status] ? r.status : "other"}">${esc(STATUS_LABEL[r.status] || r.status)}</span></div>
+      <div class="src">${esc(r.source)}</div>
+      <div class="tgt">${esc(r.target) || "—"}</div>
+    </div>`).join("");
+}
+function bindWorkbench(tab){
+  const q = $("#queue");
+  renderQueue(tab);
+  const selIdx = tab.filtered.findIndex((r) => r.uid === tab.selectedUid);
+  if (selIdx > 0) q.scrollTop = Math.max(0, selIdx * ROW_H - q.clientHeight / 2);
+  renderQueue(tab);
+  q.onscroll = () => renderQueue(tab);
+  q.onclick = (e) => {
+    const card = e.target.closest(".row-card"); if (!card) return;
+    tab.selectedUid = card.dataset.uid; render();
+  };
+  q.onkeydown = (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const i = tab.filtered.findIndex((r) => r.uid === tab.selectedUid);
+    const next = tab.filtered[i + (e.key === "ArrowDown" ? 1 : -1)];
+    if (next){ tab.selectedUid = next.uid; render(); $("#queue").focus(); }
+  };
+  $("#layout").onchange = (e) => { tab.layout = e.target.value; render(); };
+  $("#btn-drawer").onclick = () => { tab.drawer = !tab.drawer; render(); };
+  document.querySelectorAll("[data-cat]").forEach((b) => b.onclick = () => {
+    tab.category = b.dataset.cat; applyFilter(tab); render();
+  });
+  const retry = $("#btn-retry2"); if (retry) retry.onclick = () => saveTab(tab, false);
+  const reload = $("#btn-reload");
+  if (reload) reload.onclick = async () => {
+    if (await confirmOverlay("Reload latest PO?",
+        "Pending edits move to a backup folder and the view refreshes from the PO.", "Back up edits and reload"))
+      reloadLatestPo(tab);
+  };
+  const openFolder = $("#btn-open-folder");
+  if (openFolder) openFolder.onclick = () => invoke("open_path", {path: dirOf(tab.viewPath)}).catch((e) => setStatus("failed", String(e)));
+  const archives = $("#btn-archives");
+  if (archives) archives.onclick = () => buildArchives(tab).catch((e) => setStatus("failed", String(e.message || e)));
+  bindEditor(tab);
+}
+function bindEditor(tab){
+  const row = selectedRow(tab);
+  const target = $("#target");
+  if (!row || !target) return;
+  target.oninput = () => {
+    row.target = target.value; row.dirty = true;
+    const p = $("#preview");
+    if (p) p.textContent = row.target.replace(/<[^>]+>/g, "") || "—";
+    renderStatus();
+    const save = $("#btn-save");
+    const dirty = dirtyRows(tab).length;
+    save.textContent = `Save (${dirty})`; save.disabled = state.busy || !tab.hash;
+    renderQueue(tab);
+  };
+  document.querySelectorAll("[data-token]").forEach((b) => b.onclick = () => insertToken(tab, b.dataset.token));
+  const copy = $("#btn-copy-src");
+  if (copy) copy.onclick = () => { row.target = row.source; row.dirty = true; render(); };
+  const next = $("#btn-save-next");
+  if (next) next.onclick = () => saveTab(tab, true);
+}
+function insertToken(tab, token){
+  const row = selectedRow(tab), target = $("#target");
+  if (!row || !target || target.disabled) return;
+  const s = target.selectionStart ?? target.value.length;
+  target.value = target.value.slice(0, s) + token + target.value.slice(target.selectionEnd ?? s);
+  row.target = target.value; row.dirty = true;
+  target.focus(); target.selectionStart = target.selectionEnd = s + token.length;
+  target.dispatchEvent(new Event("input"));
+}
+
+/* ---------- palette / shortcuts / chrome ---------- */
+const COMMANDS = [
+  ["Create project", () => { state.active = -1; state.tabs = state.tabs; render(); $("#src")?.focus(); }],
+  ["Open view.json", resumeExisting],
+  ["Find files in game (scan)", scanGame],
+  ["Save", () => { const t = state.tabs[state.active]; if (t) saveTab(t, false); }],
+  ["Retry save", () => { const t = state.tabs[state.active]; if (t?.pending) saveTab(t, false); }],
+  ["Export game files", () => { const t = state.tabs[state.active]; if (t) exportGameFiles(t); }],
+  ["Search", () => { $("#search").focus(); $("#search").select(); }],
+  ["Toggle theme", toggleTheme],
+];
+function toggleTheme(){
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = state.theme;
+  localStorage.setItem("gt-theme", state.theme);
+}
+function showPalette(){
+  let sel = 0;
+  const draw = () => {
+    showOverlay(`<div class="card" style="width:min(420px,100%)"><h2>Command</h2>
+      ${COMMANDS.map(([label], i) => `<button class="palette-item ${i === sel ? "sel" : ""}" data-cmd="${i}">${esc(label)}</button>`).join("")}
+      </div>`);
+    document.querySelectorAll("[data-cmd]").forEach((b) => b.onclick = () => run(Number(b.dataset.cmd)));
+  };
+  const run = (i) => { hideOverlay(); COMMANDS[i][1](); };
+  draw();
+  const handler = (e) => {
+    if ($("#overlay").classList.contains("hidden")){ document.removeEventListener("keydown", handler, true); return; }
+    if (e.key === "ArrowDown"){ sel = Math.min(COMMANDS.length - 1, sel + 1); draw(); e.preventDefault(); }
+    else if (e.key === "ArrowUp"){ sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+    else if (e.key === "Enter"){ document.removeEventListener("keydown", handler, true); run(sel); e.preventDefault(); }
+    else if (e.key === "Escape"){ document.removeEventListener("keydown", handler, true); hideOverlay(); e.preventDefault(); }
+    e.stopPropagation();
+  };
+  document.addEventListener("keydown", handler, true);
+}
+async function closeTab(i){
+  const tab = state.tabs[i];
+  if (!tab) return;
+  if (state.busy){ setStatus("failed", "Wait for the current operation to finish."); return; }
+  if (dirtyRows(tab).length || tab.pending || tab.pendingInvalid){
+    if (!await confirmOverlay("Close without saving?",
+        "Unsaved edits in memory are lost. Batches already written stay on disk.", "Close without saving")) return;
+  }
+  state.tabs.splice(i, 1);
+  state.active = Math.min(state.active, state.tabs.length - 1);
+  render();
+}
+document.addEventListener("keydown", (e) => {
+  const tab = state.tabs[state.active];
+  const overlayOpen = !$("#overlay").classList.contains("hidden");
+  if (e.key === "Escape" && overlayOpen){ hideOverlay(); return; }
+  if (overlayOpen) return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === "k"){ e.preventDefault(); showPalette(); }
+  else if (mod && e.key === "Tab"){ e.preventDefault();
+    if (state.tabs.length){ state.active = (state.active + 1) % state.tabs.length; render(); } }
+  else if (mod && ["t","o"].includes(e.key.toLowerCase())){ e.preventDefault(); resumeExisting(); }
+  else if (mod && e.key.toLowerCase() === "w"){ e.preventDefault(); if (tab) closeTab(state.active); }
+  else if (mod && e.key.toLowerCase() === "e"){ e.preventDefault(); if (!state.tabs.length) $("#btn-create")?.click(); }
+  else if (mod && e.key.toLowerCase() === "s"){ e.preventDefault(); if (tab) saveTab(tab, false); }
+  else if (mod && e.key.toLowerCase() === "f"){ e.preventDefault(); $("#search").focus(); $("#search").select(); }
+  else if (mod && e.key.toLowerCase() === "g"){ e.preventDefault(); $("#section-select").focus(); }
+  else if (mod && ["1","2","3","4"].includes(e.key) && tab){ e.preventDefault();
+    tab.filter = FILTERS[Number(e.key) - 1][0]; applyFilter(tab); render(); }
+  else if (mod && e.key === "Enter" && tab){ e.preventDefault(); saveTab(tab, true); }
+  else if (e.altKey && ["1","2","3","4"].includes(e.key) && tab){
+    const row = selectedRow(tab);
+    const tokens = row ? tokensOf(row.source) : [];
+    const token = tokens[Number(e.key) - 1];
+    if (token){ e.preventDefault(); insertToken(tab, token); }
+  }
+  else if (e.key === "Escape" && tab){ tab.search = ""; applyFilter(tab); render(); $("#queue")?.focus(); }
+});
+$("#btn-palette").onclick = showPalette;
+$("#btn-theme").onclick = toggleTheme;
+$("#btn-save").onclick = () => { const t = state.tabs[state.active]; if (t) saveTab(t, false); };
+$("#btn-retry").onclick = () => { const t = state.tabs[state.active]; if (t) saveTab(t, false); };
+$("#btn-export").onclick = () => { const t = state.tabs[state.active]; if (t) exportGameFiles(t); };
+let searchTimer = null;
+$("#search").addEventListener("input", (e) => {
+  const tab = state.tabs[state.active]; if (!tab) return;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { tab.search = e.target.value; applyFilter(tab); render();
+    const s = $("#search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }, 200);
+});
+$("#chips").onclick = (e) => {
+  const b = e.target.closest("[data-filter]"); const tab = state.tabs[state.active];
+  if (!b || !tab) return;
+  tab.filter = b.dataset.filter; applyFilter(tab); render();
+};
+$("#section-select").onchange = (e) => {
+  const tab = state.tabs[state.active]; if (!tab) return;
+  tab.category = e.target.value; applyFilter(tab); render();
+};
+$("#tabstrip").onclick = (e) => {
+  const close = e.target.closest("[data-close]");
+  if (close){ closeTab(Number(close.dataset.close)); return; }
+  const tabEl = e.target.closest("[data-tab]");
+  if (tabEl){ state.active = Number(tabEl.dataset.tab); render(); }
+};
+window.addEventListener("beforeunload", (e) => {
+  if (state.tabs.some((t) => dirtyRows(t).length || t.pending)) e.preventDefault();
+});
+
+/* locale bar */
+const preset = $("#locale-preset"), code = $("#locale-code");
+preset.innerHTML = LOCALES.map(([c, name]) => `<option value="${c}">${name} (${c})</option>`).join("");
+function syncLocale(fromPreset){
+  if (fromPreset) state.locale = preset.value;
+  else {
+    const typed = code.value.trim();
+    const match = LOCALES.find(([c]) => c.toLowerCase() === typed.toLowerCase());
+    state.locale = match ? match[0] : typed;
+  }
+  preset.value = LOCALES.some(([c]) => c === state.locale) ? state.locale : preset.value;
+  code.value = state.locale;
+  localStorage.setItem("gt-locale", state.locale);
+  if (inTauri && state.root) writeAtomic(joinPath(state.root, "target-locale.txt"), state.locale).catch(() => {});
+  $("#locale-hint").textContent = validLocale(state.locale)
+    ? "Used for new projects." : "Invalid locale code.";
+}
+preset.onchange = () => syncLocale(true);
+code.onchange = () => syncLocale(false);
+code.value = state.locale; syncLocale(false);
+
+/* ---------- demo data (browser standalone only) ---------- */
+function loadDemo(){
+  const units = [
+    ["h0001","Well met, Source. The magisters are on the road again.","Halo, Source. Para magister sudah turun ke jalan lagi.","translated"],
+    ["h0002","Take the <b>teleporter</b> pyramid & be quick about it.","Ambil piramida <b>teleporter</b> & cepatlah.","translated"],
+    ["h0003","You gained {0} experience.","","new"],
+    ["h0004","Press %s to open the journal.","Tekan %s untuk membuka jurnal.","translated"],
+    ["quest_01","Quest updated: The Severed Head.","Misi diperbarui: Kepala Terpenggal.","translated"],
+    ["item_desc_07","Crafting recipe unlocked: {0}.","Resep kerajinan terbuka: {0}.","fuzzy"],
+    ["dlg_fane_03","Fane: We have lingered here too long. The Voidwoken are stirring.","","new"],
+    ["menu_save","Save game","Simpan permainan","translated"],
+    ["sys_error_2","This lock is too complex for your skills.","","new"],
+    ["h0012","Resting restores Source and clears most status effects.","Beristirahat memulihkan Source dan menghapus sebagian besar efek status.","translated"],
+  ].map(([uid, source, target, status]) => ({uid, source, target, status, flags:[]}));
+  const doc = {schema:2, po:"demo/project.po", po_sha256:"0".repeat(64), locale:"id",
+    total:units.length, translated:units.filter(u=>u.status==="translated").length,
+    fuzzy:1, pending:units.filter(u=>u.status==="new").length, units};
+  const tab = parseView(JSON.stringify(doc), "demo/view.json");
+  tab.status = {kind:"info", text:"Demo data (browser). Engine actions need the Tauri app."};
+  applyFilter(tab);
+  state.tabs.push(tab); state.active = 0;
+}
+
+/* ---------- boot ---------- */
+(async () => {
+  render();
+  if (!inTauri){ loadDemo(); render(); return; }
+  try{
+    state.root = await invoke("portable_root");
+    await invoke("make_dir", {path: joinPath(state.root, "work")}).catch(() => {});
+    const localeFile = joinPath(state.root, "target-locale.txt");
+    if (await exists(localeFile)){
+      const saved = (await readText(localeFile)).trim();
+      if (validLocale(saved)){ state.locale = saved; code.value = saved; syncLocale(false); }
+    }
+    const arg = await invoke("startup_view_arg");
+    const candidates = arg ? [arg] : [joinPath(state.root, "work/view.json"),
+      joinPath(state.root, "view.json"), "work/view.json", "view.json"];
+    for (const c of candidates){
+      if (await exists(c)){ await openView(c); return; }
+    }
+    const engine = await invoke("engine_path");
+    if (!engine) setStatus("failed", "gtrans engine not found. Put gtrans on PATH or set GTRANS_ENGINE.");
+  }catch(e){ setStatus("failed", String(e.message || e)); }
+})();

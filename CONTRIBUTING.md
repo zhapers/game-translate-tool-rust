@@ -27,6 +27,12 @@ Rough patches are welcome. So is a one-line report that an adapter broke.
 
 ## Development
 
+AI agents: read [AGENTS.md](AGENTS.md) first (repo map, exact
+commands, hard rules). Edit on your desktop, push to `main`, and GitHub
+Actions builds the Windows portable zip — download it from the run's
+Artifacts. Tagged builds (`v*`) become GitHub Releases. Never commit
+`target/`, portable folders, or zips; the repo is source-only.
+
 ```bash
 cargo build
 cargo test

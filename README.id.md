@@ -132,6 +132,34 @@ gtrans apply work\project.po -o work\project-out
 > menulis ke folder sumber. Itu disengaja. Menulis langsung ke sumber butuh
 > `--in-place` — jangan pakai tanpa backup.
 
+## 🛠️ Pengembangan
+
+AI agent: baca [AGENTS.md](AGENTS.md) dulu — peta repo, perintah build
+persis, dan aturan kerasnya ada di sana.
+
+```text
+rust/app/        Engine CLI (gtrans)
+rust/gui/ui/     Frontend, vanilla HTML/CSS/JS
+rust/gui/src-tauri/  Shell desktop Tauri 2
+rust/skills/     Skill agent untuk menjalankan CLI
+rust/*.md        Peta port, keputusan (ADR), desain CLI, handoff
+```
+
+**Edit di desktop, build di CI.** Hasil build besar, jadi repo ini
+source-only (`target/` dan zip di-gitignore, jangan pernah commit):
+
+1. Clone, edit, push ke `main`.
+2. GitHub Actions (`windows-portable`) membangun zip portable Windows
+   otomatis di setiap push ke `main`.
+3. Download `GT-Review-windows-portable.zip` dari **Artifacts** run-nya
+   (tab Actions → run terbaru). Ekstrak, jalankan `GT-Review.exe`.
+4. Push tag (`v0.1.0`) untuk **GitHub Release** permanen dengan zip
+   terlampir. Artifact = tiap push, sementara. Release = bertag, disimpan.
+
+Build lokal: `cargo test` di `rust/app`, `cargo build --release` di
+`rust/app` dan `rust/gui/src-tauri` (decode icon dulu — lihat
+[AGENTS.md](AGENTS.md#icon)).
+
 ## 📊 Status
 
 Status jujur, tanpa marketing:
@@ -141,8 +169,9 @@ Status jujur, tanpa marketing:
 - ✅ **`--json` di semua perintah** — pengganti agent-native untuk server MCP
   lama (dihapus di penulisan ulang ini, dengan sengaja).
 - 🚧 **GUI desktop Tauri** — sedang dikembangkan.
-- 🚧 **Rilis portable Windows** — dibangun lewat GitHub Actions, diterbitkan di
-  sini setelah checkpoint GUI selesai.
+- 🚧 **Rilis portable Windows** — CI membangun zip di setiap push ke
+  `main` (Actions → Artifacts); build bertag menjadi GitHub Release.
+  Zip pertama menunggu uji di PC sungguhan.
 - ⏳ **Belum:** provider terjemahan cloud, adapter tambahan (Unity, Bethesda,
   RPG Maker, Ren'Py…), konfirmasi in-game di game sungguhan.
 

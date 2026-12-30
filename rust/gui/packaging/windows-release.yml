@@ -1,0 +1,32 @@
+# Draft: copy to .github/workflows/ in game-translate-tool-rust once Sul
+# creates/selects the repo. Builds portable Windows folder, no installer.
+name: windows-portable
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build engine
+        working-directory: rust/app
+        run: cargo build --release
+      - name: Build GUI
+        working-directory: rust/gui/src-tauri
+        run: cargo build --release
+      - name: Assemble portable folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force GT-Review/gtrans-engine, GT-Review/work | Out-Null
+          Copy-Item rust/gui/src-tauri/target/release/gtrans-gui.exe GT-Review/GT-Review.exe
+          Copy-Item rust/app/target/release/gtrans.exe GT-Review/gtrans-engine/
+          Copy-Item rust/gui/README.md GT-Review/
+          # TODO(Sul decision): vendor/repak/repak.exe into GT-Review/gtrans-engine/
+          Compress-Archive GT-Review GT-Review-windows-portable.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GT-Review-windows-portable
+          path: GT-Review-windows-portable.zip
