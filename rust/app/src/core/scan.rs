@@ -405,7 +405,8 @@ impl Scanner<'_> {
         let mut reason = String::new();
         // File .lua mayoritas kode biasa (mis. scripts.zip DST); cek head dulu
         // sebelum menghitung budget sampel supaya file lain tidak kehabisan jatah.
-        if suffix_lower(rel) == ".lua" {
+        // Hanya untuk file dalam batas max_sample_bytes; yang lebih besar ikut alur budget lama.
+        if suffix_lower(rel) == ".lua" && size <= self.limits.max_sample_bytes {
             if let Ok(data) = read(DETECT_BYTES as u64) {
                 let head = &data[..data.len().min(DETECT_BYTES)];
                 if sniff::detect(rel, head, size.max(0) as u64).as_deref() != Some("lua") {

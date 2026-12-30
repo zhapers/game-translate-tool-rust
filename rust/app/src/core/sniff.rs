@@ -226,14 +226,14 @@ fn lua_table_re() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
         regex::Regex::new(
-            r"(?m)^[ \t]*(?:return\s*\{|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\s*=\s*\{)",
+            r"(?m)^(?:return\s*\{|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\s*=\s*\{)",
         )
         .unwrap()
     })
 }
 
-/// `return {` atau `NAME(.NAME)* = {` di awal baris (boleh diawali spasi) setelah
-/// komentar Lua dibuang. `==` tidak dianggap `=`.
+/// `return {` atau `NAME(.NAME)* = {` di awal baris (jangkaran kolom 0, tanpa
+/// indentasi) setelah komentar Lua dibuang. `==` tidak dianggap `=`.
 fn looks_like_lua_table(text: &str) -> bool {
     lua_table_re().is_match(&strip_lua_comments(text))
 }
@@ -827,6 +827,11 @@ mod tests {
         let code = b"local a, b = 1, 2\nlocal c, d = 3, 4\nlocal e, f = 5, 6\n";
         assert_eq!(detect("strings.lua", code, code.len() as u64), None);
         assert_eq!(detect("notes.txt", code, code.len() as u64), Some("csv".into()));
+        // Kode komponen/prefab DST: assignment ber-indentasi di dalam fungsi bukan tabel.
+        let func = b"function F()\n    self.x = {}\nend\n";
+        assert_eq!(detect("strings.lua", func, func.len() as u64), None);
+        let comp = b"local Foo = Class(function(self, inst)\n    inst.components = {}\nend)\n";
+        assert_eq!(detect("strings.lua", comp, comp.len() as u64), None);
         // Nama non-.lua dengan konten tabel Lua bukan `lua`.
         assert_eq!(
             detect("notes.txt", balatro, balatro.len() as u64),
