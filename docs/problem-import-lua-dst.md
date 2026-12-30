@@ -215,8 +215,21 @@ Fitur baru di `4059f9a` (CI Windows hijau, 113 test passed, artifact
 
 Smoke test engine dengan `gtrans.exe` artifact + mock server lokal:
 `ai-provider` daftar model OK, key salah → 401, `ai-translate` 2 item OK,
-key tidak muncul di stdout/stderr. Belum diuji dengan provider asli dan
-API key user.
+key tidak muncul di stdout/stderr.
+
+Uji provider nyata (2026-12-31): 9Router lokal di
+`http://127.0.0.1:20128/v1` (OpenAI-compatible). `ai-provider` dari
+artifact `2cb97af` mengembalikan 797 model. `ai-translate` dengan model
+`ORC` pada 10 baris Menu & UI DST (`view.json` asli) selesai 5,5 detik,
+semua hasil berbahasa Indonesia, placeholder `{hours}`/`{minutes}`/
+`{seconds}` utuh, key tidak muncul di stdout/stderr. Uji alur GUI pada
+`view.json` DST asli (fungsi asli `app.js`): kategori Menu & UI → 3.323
+baris, `translateTargets` 3.291 draft; approve memindahkan draft ke
+`target` + `dirty`, token rusak → `fuzzy:true`, reject membuang draft,
+`ai-drafts.json` tersimpan. E2E tulis-balik pada salinan workspace:
+`ai-translate` → delta `fuzzy` → `apply-edits` → status PO `fuzzy` /
+`translated` benar, ekspor `strings.lua` memuat terjemahan; workspace
+asli tidak tersentuh.
 
 ## Langkah berikutnya
 
