@@ -82,7 +82,10 @@ function parseView(text, viewPath){
     idx: i + 1, uid: u.uid ?? "", source: u.source ?? "", target: u.target ?? "",
     status: (u.status || "new").trim() || "new", flags: u.flags || [], dirty: false,
   }));
-  const po = doc.po ? (isAbs(doc.po) ? doc.po : joinPath(dirOf(viewPath), doc.po)) : null;
+  // Old view.json on Windows may carry "/D:/..." (engine bug, os error
+  // 161 on save); strip the stray leading slash so the project opens.
+  const rawPo = doc.po ? doc.po.replace(/^\/([A-Za-z]:[\\/])/, "$1") : null;
+  const po = rawPo ? (isAbs(rawPo) ? rawPo : joinPath(dirOf(viewPath), rawPo)) : null;
   return {viewPath, doc, rows, po, locale: doc.locale || "id",
     hash: /^[0-9a-fA-F]{64}$/.test(doc.po_sha256 || "") ? doc.po_sha256.toLowerCase() : null,
     filter: "all", search: "", category: "All", selectedUid: rows[0]?.uid || null,
@@ -288,6 +291,15 @@ async function createProject(reportPath){
   const {source, workspace, unpack} = state.create;
   if (!validLocale(state.locale)){ setStatus("failed", `Invalid locale code: ${state.locale}`); return; }
   if (!source || !workspace){ setStatus("failed", "Pick source and an empty workspace folder first."); return; }
+  const norm = (p) => p.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
+  const overlaps = (a, b) => norm(a) === norm(b) || norm(a).startsWith(norm(b) + "/") ||
+                             norm(b).startsWith(norm(a) + "/");
+  for (const s of source.split(";").map((x) => x.trim()).filter(Boolean)){
+    if (overlaps(s, workspace)){
+      setStatus("failed", "Workspace must be a separate empty folder, not the source folder or inside it. Pick another workspace folder.");
+      return;
+    }
+  }
   state.busy = true; showOverlay(overlayBusy("Preparing project", "Source files stay unchanged. Importing copies text into the workspace."));
   try{
     const sources = source.split(";").map((s) => s.trim()).filter(Boolean);
