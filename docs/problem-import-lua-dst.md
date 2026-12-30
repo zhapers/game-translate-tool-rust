@@ -145,6 +145,30 @@ belum terbukti pada `scripts.zip` asli. Kalau `scripts/strings.lua`
 berstatus `not_checked` setelah scan, berarti lebih dari 2000 file `.lua`
 lolos dan regex atau urutan scan perlu diperketat.
 
+## 6. Scan folder DST penuh: `scripts.zip` ditolak batas ZIP
+
+Sul menjalankan Scan pada `D:\Mod Area\Modding Subtitle\dont-starve-together`
+yang berisi `strings.lua`, atau pada `data\databundles`. Hasil GUI:
+0 kandidat. Reproduksi dengan `gtrans.exe` build `ba29c08`:
+
+- Scan folder sumber yang hanya berisi `strings.lua`: 1 kandidat `lua`.
+  Adapter bekerja.
+- Scan `data\databundles`: `errors` berisi
+  `{"rel_path":"scripts.zip","error":"jumlah entri ZIP melewati batas"}`.
+  `scripts.zip` punya **4133 entri** dan total dekompresi **275,1 MB**,
+  sedangkan `zip_entries` di `scan.rs` membatasi `MAX_ENTRIES = 4096` dan
+  `MAX_TOTAL_BYTES = 256 MB`. `stage.rs` (import) memakai `zip_entries`
+  yang sama, jadi import `scripts.zip` juga akan gagal.
+
+Hitungan budget kalau batas itu dilonggarkan (port regex + strip komentar
+pada semua bundle, `scripts.zip` dibuka): `sampled_units` 1612 dari 2000,
+`sampling_bytes` 241,4 MB dari 256 MB. `scripts/strings.lua` tetap
+kebagian sampel. Belum termasuk file `.lua` di luar `scripts.zip` yang
+lolos regex, jadi marginnya tipis.
+
+Arah perbaikan: naikkan batas entri/total ZIP di `zip_entries`, lalu
+periksa ulang budget scan pada `databundles` asli.
+
 ## Langkah berikutnya
 
 1. Riset format `strings.lua` dan pilihan parser. File game dianggap
