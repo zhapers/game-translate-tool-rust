@@ -64,7 +64,8 @@ cargo build --release --locked # binary: target/release/gtrans-gui[.exe]
 # Portable folder (Linux): rust/gui/scripts/package-portable.sh
 ```
 
-Windows `.exe` builds happen in GitHub Actions, not locally. On a small
+Windows `.exe` builds and `cargo test` happen in GitHub Actions
+(`windows-portable.yml` step `Test engine`), not on Sul's desktop. On a small
 disk / tmpfs `/tmp`, point `TMPDIR` at a real disk before cargo builds.
 
 ## Edit → push → build flow (how Sul works)
