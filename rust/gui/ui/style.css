@@ -73,6 +73,7 @@ kbd{font:11px var(--mono);color:var(--muted)}
 .badge.working{color:var(--accent);border-color:var(--accent)}
 #status-text{flex:1;max-height:72px;overflow:auto;user-select:text}
 .dirty{color:var(--pending);font-weight:600;flex:none}
+.build-info{color:var(--muted);font-size:11px;flex:none;margin-left:auto}
 
 /* empty state */
 .empty{overflow:auto;padding:28px 18px}

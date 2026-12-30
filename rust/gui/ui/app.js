@@ -9,7 +9,12 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = (n) => Number(n || 0).toLocaleString("id-ID");
 const pct1 = (a, b) => (b ? (100 * a / b).toFixed(1).replace(".", ",") : "0,0") + "%";
-const joinPath = (...parts) => parts.filter(Boolean).join("/").replace(/\/{2,}/g, "/").replace(/^([A-Za-z]:)\//, "$1/");
+const joinPath = (...parts) => {
+  const joined = parts.filter(Boolean).join("/");
+  const unc = joined.startsWith("//") && !joined.startsWith("///");
+  const clean = joined.replace(/\/{2,}/g, "/");
+  return unc ? "/" + clean : clean;
+};
 const dirOf = (p) => { const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")); return i > 0 ? p.slice(0, i) : p; };
 const baseOf = (p) => p.split(/[\\/]/).pop();
 const isAbs = (p) => /^([A-Za-z]:[\\/]|\/)/.test(p);
@@ -844,6 +849,7 @@ function loadDemo(){
 (async () => {
   render();
   if (!inTauri){ loadDemo(); render(); return; }
+  invoke("build_info").then((v) => { $("#build-info").textContent = v; }).catch(() => {});
   try{
     state.root = await invoke("portable_root");
     await invoke("make_dir", {path: joinPath(state.root, "work")}).catch(() => {});
