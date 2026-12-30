@@ -115,7 +115,8 @@ mod tests {
         let guard2 = po_lock(&po, 0.0).unwrap();
         drop(guard2);
         let (ino, mtime_ns, size) = po_fingerprint(&po).unwrap();
-        assert!(ino > 0 && mtime_ns > 0 && size == 1);
+        // po_fingerprint has no inode off Unix (always 0 there).
+        assert!((cfg!(not(unix)) || ino > 0) && mtime_ns > 0 && size == 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
