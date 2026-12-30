@@ -260,6 +260,7 @@ async function saveTab(tab, advance){
     const keepUid = tab.selectedUid;
     Object.assign(tab, fresh, {filter:tab.filter, search:tab.search, category:tab.category,
       layout:tab.layout, drawer:tab.drawer, selectedUid:keepUid});
+    await loadAiDrafts(tab);
     applyFilter(tab);
     if (advance){
       const i = tab.filtered.findIndex((r) => r.uid === tab.selectedUid);
@@ -290,6 +291,7 @@ async function reloadLatestPo(tab){
     await invoke("move_path", {from:tmpView, to:tab.viewPath});
     Object.assign(tab, fresh, {filter:"all", search:"", category:"All", pending:null, pendingInvalid:false});
     tab.backupPath = backup;
+    await loadAiDrafts(tab);
     applyFilter(tab);
     setStatus("success", backup ? `Reloaded latest PO. Old edits backed up to ${backup}.` : "Reloaded latest PO.");
   }catch(e){ setStatus("failed", String(e.message || e)); }
@@ -776,6 +778,14 @@ async function saveProviderCfg(){
       cfg.api_key_plain = p.api_key;
       note = "API key tersimpan plaintext karena DPAPI tidak tersedia.";
     }
+  } else {
+    // Field key kosong: pertahankan key lama, jangan terhapus tanpa sengaja.
+    try{
+      const old = JSON.parse(await readText(providerPath()));
+      if (old.api_key_enc) cfg.api_key_enc = old.api_key_enc;
+      else if (old.api_key_plain) cfg.api_key_plain = old.api_key_plain;
+      if (cfg.api_key_enc || cfg.api_key_plain) note = "Key lama dipertahankan (field key kosong).";
+    }catch(_){}
   }
   await writeAtomic(providerPath(), JSON.stringify(cfg, null, 2) + "\n");
   return note;
@@ -953,11 +963,8 @@ function startAiTranslate(tab){
         }catch(e){ failed = true; setStatus("failed", String(e.message || e)); }
         finally{ await invoke("remove_file", {path: reqPath}).catch(() => {}); }
         if (failed) break;
-        if (out.state !== "ready"){
-          failed = true;
-          setStatus("failed", (out.errors || [])[0] || out.error || "ai-translate gagal");
-          break;
-        }
+        const partialError = out.state !== "ready" ? ((out.errors || [])[0] || out.error || "ai-translate gagal") : null;
+        if (partialError) failed = true;
         for (const r of (out.results || [])){
           const row = tab.rows.find((x) => x.uid === r.uid);
           if (!row) continue;
@@ -974,6 +981,7 @@ function startAiTranslate(tab){
         if (state.translate) state.translate.done = done;
         drawProgress();
         await saveAiDrafts(tab);
+        if (partialError){ setStatus("failed", partialError); break; }
         if (state.translate && state.translate.stop){ stopped = true; break; }
       }
     }catch(e){ failed = true; setStatus("failed", String(e.message || e)); }
