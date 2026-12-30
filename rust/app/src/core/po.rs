@@ -98,10 +98,12 @@ pub fn py_path_str(path: &Path) -> String {
                 // Verbatim prefix from canonicalize() ("\\?\D:",
                 // "\\?\UNC\...") becomes "//?/D:" / "//?/UNC/..." after
                 // separator normalization; "//?/..." is not a valid
-                // extended-length path (os error 161). Drop the marker.
-                let p = if let Some(rest) = normalized.strip_prefix("//?/UNC/") {
+                // extended-length path (os error 161). Drop the marker
+                // regardless of how many leading slashes it carried.
+                let stripped = normalized.trim_start_matches('/');
+                let p = if let Some(rest) = stripped.strip_prefix("?/UNC/") {
                     format!("//{rest}")
-                } else if let Some(rest) = normalized.strip_prefix("//?/") {
+                } else if let Some(rest) = stripped.strip_prefix("?/") {
                     rest.to_string()
                 } else {
                     normalized

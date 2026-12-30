@@ -75,6 +75,27 @@ Fix:
   ke path biasa, jadi workspace yang sudah terlanjur dibuat
   tetap bisa save tanpa re-import.
 
+## Masih gagal di build `5edb221` (screenshot kedua)
+
+Build `5edb221` jalan (label `v0.1.0 (5edb221)`), Save tetap gagal
+dengan path yang sama persis. Berarti `doc.po` workspace Sul bukan
+bentuk `//?/D:/...` yang sudah ditangani, melainkan bentuk dari
+engine sebelum `00e1290`:
+
+- import DST dibuat sebelum `00e1290`, saat `py_path_str` lama
+  menambahkan `/` di depan hasil `join` yang sudah ber-prefiks
+  verbatim: `"/" + "//?/D:/..."` = `"///" + "?/D:/..."`.
+- `parseView` build `5edb221` tidak mengenali bentuk tiga-slash
+  itu, lalu `joinPath` meruntuhkannya jadi `/?/D:/...` — invalid
+  (komponen `D:` di tengah path), tetap `os error 161`.
+- Terverifikasi dengan simulasi JS persis dari `app.js`:
+  `///"+"?/D:/...` lolos utuh, `editsDir` jadi `/?/D:/.../edits`.
+
+Fix lanjutan: `parseView` menormalkan semua bentuk awalan verbatim
+(banyak slash + `?` + slash, termasuk varian `UNC`) dan slash di
+depan drive; `py_path_str` membuang penanda verbatim tanpa peduli
+jumlah slash di depannya.
+
 ## Yang belum terkonfirmasi
 
 Sul melaporkan error yang sama sesudah run #4. Belum bisa dipastikan dari
