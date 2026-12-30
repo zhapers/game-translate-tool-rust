@@ -506,7 +506,7 @@ pub(crate) fn py_truthy(v: &Value) -> bool {
 /// OpenAI-compatible chat provider (OpenAI, OpenRouter, Groq, local
 /// Ollama/9Router via /v1). HTTPS via ureq + rustls; API key comes from an
 /// env var and is never logged.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenAiCompatProvider {
     pub model: String,
     pub base_url: String,
@@ -514,6 +514,19 @@ pub struct OpenAiCompatProvider {
     pub timeout: f64,
     pub retries: i64,
     pub retry_delay: f64,
+}
+
+impl fmt::Debug for OpenAiCompatProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenAiCompatProvider")
+            .field("model", &self.model)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("timeout", &self.timeout)
+            .field("retries", &self.retries)
+            .field("retry_delay", &self.retry_delay)
+            .finish()
+    }
 }
 
 impl OpenAiCompatProvider {
