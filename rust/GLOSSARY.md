@@ -12,7 +12,7 @@ units bring them; every unit names the same thing the same way.
 | sidecar | JSON file next to the PO with source hashes, roots and unit metadata | `Sidecar` |
 | ledger | TSV record of applied/translated units, used to resume and to avoid re-sending | `Ledger` |
 | fuzzy | PO flag: translation needs review; excluded from apply unless `--include-fuzzy` | `fuzzy: bool` |
-| adapter | Format plugin that extracts/applies one game file format (larian loca, w3strings, locres, kcd xml pak, csv/json generic, po_native, f4_strings) | `Adapter` trait |
+| adapter | Format plugin that extracts/applies one game file format (larian loca, w3strings, locres, kcd xml pak, csv/json generic, lua table, po_native, f4_strings) | `Adapter` trait |
 | provider | Translation backend (`fake` offline, `ollama` local LLM) | `Provider` trait |
 | ProviderError | Provider failure that stops the run (not a per-unit problem) | `ProviderError` |
 | scan | Inventory of candidate language files in a game folder, read-only | `scan` command / `scan_game` |

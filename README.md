@@ -72,6 +72,7 @@ flowchart LR
 | `*_xml.pak` | Kingdom Come: Deliverance | Rebuilt |
 | `.csv` | Generic | Rebuilt |
 | `.json` | Generic | Rebuilt |
+| `.lua` | Generic (Lua string tables, e.g. `strings.lua` DST / Balatro localization) | Rebuilt (string literals only) |
 | `.po` | Native gettext | Rebuilt |
 
 Archives (ZIP, ZIP-based PAK, BA2 GNRL, supported Unreal Pak via
@@ -79,7 +80,7 @@ Archives (ZIP, ZIP-based PAK, BA2 GNRL, supported Unreal Pak via
 Adding a format means writing one adapter.
 
 > The long-term goal is simple and ambitious: **make every game translatable.**
-> Seven adapters today. It should be seventy.
+> Eight adapters today. It should be seventy.
 
 ## 🖥️ Two interfaces, one engine
 

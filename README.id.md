@@ -74,6 +74,7 @@ flowchart LR
 | `*_xml.pak` | Kingdom Come: Deliverance | Dibangun ulang |
 | `.csv` | Generik | Dibangun ulang |
 | `.json` | Generik | Dibangun ulang |
+| `.lua` | Generik (tabel string Lua, mis. `strings.lua` DST / localization Balatro) | Dibangun ulang (hanya literal string) |
 | `.po` | gettext native | Dibangun ulang |
 
 Arsip (ZIP, PAK berbasis ZIP, BA2 GNRL, Unreal Pak yang didukung lewat
@@ -81,7 +82,7 @@ Arsip (ZIP, PAK berbasis ZIP, BA2 GNRL, Unreal Pak yang didukung lewat
 ulang. Menambah format baru cukup dengan menulis satu adapter.
 
 > Tujuan jangka panjangnya sederhana tapi ambisius: **buat semua game bisa
-> diterjemahkan.** Hari ini tujuh adapter. Seharusnya tujuh puluh.
+> diterjemahkan.** Hari ini delapan adapter. Seharusnya tujuh puluh.
 
 ## 🖥️ Dua antarmuka, satu engine
 

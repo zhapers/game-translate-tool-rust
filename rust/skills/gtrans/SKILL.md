@@ -1,6 +1,6 @@
 ---
 name: gtrans
-description: Translate game text via the gtrans CLI — scan a game folder, extract strings to a PO file, translate, validate, and apply back without breaking original files. Use when asked to translate/localize game files (Larian loca, Witcher w3strings, KCD XML, Fallout strings, Unreal locres, CSV/JSON/PO) or to run the extract → translate → validate → apply workflow. There is no MCP server; drive the CLI with --json.
+description: Translate game text via the gtrans CLI — scan a game folder, extract strings to a PO file, translate, validate, and apply back without breaking original files. Use when asked to translate/localize game files (Larian loca, Witcher w3strings, KCD XML, Fallout strings, Unreal locres, CSV/JSON/Lua/PO) or to run the extract → translate → validate → apply workflow. There is no MCP server; drive the CLI with --json.
 ---
 
 # gtrans
@@ -31,7 +31,7 @@ gtrans build-archives <workspace> --out <out-dir> --json
 ```
 
 Adapters: `larian_contentlist`, `w3strings`, `kcd_xml`, `f4_strings`,
-`csv`, `json`, `po`, `locres` (aliases accepted).
+`csv`, `json`, `lua`, `po`, `locres` (aliases accepted).
 
 ## Safety rules
 
