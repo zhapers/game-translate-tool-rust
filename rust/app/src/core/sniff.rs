@@ -15,10 +15,11 @@ pub const SAMPLE_SEED: u64 = 1234;
 pub const SAMPLE_LIMIT: usize = 30;
 pub const SAMPLE_CHARS: usize = 100;
 pub const LOCRES_MAGIC: [u8; 16] = MAGIC;
-pub const TEXT_SUFFIXES: [&str; 11] = [
+pub const TEXT_SUFFIXES: [&str; 12] = [
     ".xml",
     ".csv",
     ".json",
+    ".lua",
     ".po",
     ".pot",
     ".loca",
@@ -29,7 +30,7 @@ pub const TEXT_SUFFIXES: [&str; 11] = [
     ".ilstrings",
 ];
 
-pub fn detect(_name: &str, head: &[u8], total_size: u64) -> Option<String> {
+pub fn detect(name: &str, head: &[u8], total_size: u64) -> Option<String> {
     // Nama hanya pemutus seri; ekstensi bukan bukti bahwa isi cocok adapter.
     if head.starts_with(&LOCRES_MAGIC) && total_size >= 17 {
         return Some("locres".into());
@@ -77,6 +78,10 @@ pub fn detect(_name: &str, head: &[u8], total_size: u64) -> Option<String> {
     if regex_search_msgid(&text, "msgid") && regex_search_msgid(&text, "msgstr") {
         return Some("po".into());
     }
+    // Untuk Lua nama dipakai sebagai penentu karena file .lua game mayoritas kode biasa; isi tetap harus bukti.
+    if name.to_lowercase().ends_with(".lua") && looks_like_lua_table(&text) {
+        return Some("lua".into());
+    }
     let lines: Vec<&str> = py_splitlines(&text).into_iter().take(5).collect();
     if lines.len() >= 3 {
         for delimiter in [',', ';', '\t'] {
@@ -107,6 +112,69 @@ pub fn detect(_name: &str, head: &[u8], total_size: u64) -> Option<String> {
         }
     }
     None
+}
+
+/// `return {` atau `NAME(.NAME)* = {` di awal baris (boleh diawali spasi).
+fn looks_like_lua_table(text: &str) -> bool {
+    fn is_ident_start(c: char) -> bool {
+        c.is_ascii_alphabetic() || c == '_'
+    }
+    fn is_ident(c: char) -> bool {
+        c.is_ascii_alphanumeric() || c == '_'
+    }
+    for line in text.lines() {
+        let line = line.trim_start_matches(|c: char| c == ' ' || c == '\t');
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0usize;
+        if let Some(rest) = line.strip_prefix("return") {
+            let ok_start = rest
+                .chars()
+                .next()
+                .map_or(true, |c| c.is_whitespace() || c == '{');
+            if ok_start {
+                i = 6;
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+                if chars.get(i) == Some(&'{') {
+                    return true;
+                }
+                continue;
+            }
+        }
+        match chars.get(i) {
+            Some(&c) if is_ident_start(c) => i += 1,
+            _ => continue,
+        }
+        while i < chars.len() && is_ident(chars[i]) {
+            i += 1;
+        }
+        loop {
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            if chars.get(i) == Some(&'.')
+                && chars.get(i + 1).copied().map_or(false, is_ident_start)
+            {
+                i += 2;
+                while i < chars.len() && is_ident(chars[i]) {
+                    i += 1;
+                }
+                continue;
+            }
+            break;
+        }
+        if i < chars.len() && chars[i] == '=' && chars.get(i + 1) != Some(&'=') {
+            i += 1;
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            if chars.get(i) == Some(&'{') {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// re.sub(r"\A\s*(?:(?:<\?.*?\?>|<!--.*?-->)\s*)*", "", text, flags=re.S)
@@ -566,6 +634,10 @@ fn collect_values(
             };
             flatten(&parsed).into_iter().map(|(_, v)| v).collect()
         }
+        "lua" => super::adapters_lua::extract_bytes(data)?
+            .into_iter()
+            .map(|u| u.source)
+            .collect(),
         "csv" => {
             let text = decode_utf8_sig(data)?;
             let sample: String = text.chars().take(4096).collect();
@@ -651,6 +723,14 @@ mod tests {
         assert_eq!(
             detect("anything.json", b"{\"text\": \"Door\"}", 16),
             Some("json".into())
+        );
+        assert_eq!(
+            detect("strings.lua", b"STRINGS = {\n  TITLE = \"Hello\",\n}\n", 33),
+            Some("lua".into())
+        );
+        assert_eq!(
+            detect("notes.txt", b"STRINGS = {\n  TITLE = \"Hello\",\n}\n", 33),
+            None
         );
     }
 

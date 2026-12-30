@@ -83,6 +83,7 @@ pub fn get_adapter(adapter_id: &str) -> GtResult<Box<dyn Adapter>> {
         "f4_strings" | "f4" | "fallout4" | "bethesda_strings" => Box::new(F4Adapter),
         "csv" | "csv_generic" => Box::new(super::adapters_csv::CsvAdapter),
         "json" | "json_generic" => Box::new(super::adapters_json::JsonAdapter),
+        "lua" | "lua_table" => Box::new(super::adapters_lua::LuaAdapter),
         "po" | "po_native" | "po_gettext" => Box::new(super::adapters_po_native::PoNativeAdapter),
         "locres" | "unreal_locres" => Box::new(super::adapters_locres::LocresAdapter),
         _ => return Err(GtError::new(format!("adapter tidak dikenal: {adapter_id}"))),
@@ -464,6 +465,8 @@ mod tests {
             ("f4", "f4_strings"),
             ("csv_generic", "csv"),
             ("json", "json"),
+            ("lua", "lua"),
+            ("lua_table", "lua"),
             ("po_gettext", "po_native"),
             ("unreal_locres", "locres"),
         ] {

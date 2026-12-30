@@ -14,7 +14,7 @@
 //! - adapters_base::get_adapter(&str)->GtResult<Box<dyn Adapter>>;
 //!   Adapter::id()/extract(&Path)->GtResult<Vec<Unit>>
 //!   (Python warnings from extract have no channel here: known gap)
-//! - sniff::{detect(&str,&[u8],usize)->Option<&str>, TEXT_SUFFIXES:[&str;11]}
+//! - sniff::{detect(&str,&[u8],usize)->Option<&str>, TEXT_SUFFIXES:[&str;12]}
 //! - export::write_view(&Path,&Path)->GtResult<Value>
 //! - ledger::{HEADER:&str, default_ledger_path(&Path)->PathBuf}
 //! - project::{extract_project_importing(&Path,&Path,&str,&str,bool)
@@ -1485,6 +1485,7 @@ impl Ctx {
             let fallback = match suffix_of(&name).to_lowercase().as_str() {
                 ".json" => "json",
                 ".csv" => "csv",
+                ".lua" => "lua",
                 ".po" | ".pot" => "po",
                 ".strings" | ".dlstrings" | ".ilstrings" => "f4_strings",
                 ".w3strings" => "w3strings",

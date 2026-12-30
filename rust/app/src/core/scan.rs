@@ -563,7 +563,7 @@ impl Scanner<'_> {
             && (matches!(
                 adapter_id.as_str(),
                 "w3strings" | "f4_strings" | "locres" | "larian_contentlist" | "kcd_xml" | "po"
-            ) || (matches!(adapter_id.as_str(), "json" | "csv")
+            ) || (matches!(adapter_id.as_str(), "json" | "csv" | "lua")
                 && [rel, container.unwrap_or("")].iter().any(|p| {
                     let parts: Vec<&str> = p.split('\\').flat_map(|s| s.split('/')).collect();
                     parts[..parts.len().saturating_sub(1)]

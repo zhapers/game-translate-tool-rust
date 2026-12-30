@@ -8,6 +8,7 @@ pub mod adapters_json;
 pub mod adapters_kcd;
 pub mod adapters_larian;
 pub mod adapters_locres;
+pub mod adapters_lua;
 pub mod adapters_po_native;
 pub mod adapters_w3;
 pub mod apply_edits;
