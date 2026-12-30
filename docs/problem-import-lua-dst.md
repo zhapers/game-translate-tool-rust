@@ -120,7 +120,26 @@ Temuan sisa dari cek ulang:
 - **MINOR:** pre-check `.lua` di `scan.rs` berjalan sebelum cek ukuran,
   dan untuk entri BA2 seluruh entri didekompres dua kali.
 
-Status: sedang diperbaiki.
+Status: sudah diperbaiki di `ba29c08`. Regex sekarang dijangkar kolom 0,
+jadi skrip komponen/prefab ber-indentasi ditolak tanpa memakan budget.
+CI Windows hijau, 102 test passed. Cek ulang oracle pada salinan DST
+asli:
+
+- `strings.lua`, `skin_strings.lua`, `strings_pretranslated.lua`
+  (CRLF), `strings_stageactor.lua`, dan dua file Balatro terdeteksi
+  `lua` dari 4096 byte pertama.
+- `classify` untuk `scripts/strings.lua` memberi `include` tanpa
+  review, jadi role `supplemental` dan ikut terpilih default di GUI.
+- Distribusi 14.499 unit: 14.401 `text`, 41 `blank`, 30 `format`,
+  18 `technical`, 9 `camel`, 0 `binary`.
+
+Keputusan oracle: aman dites lewat GUI, dengan catatan. Regex masih
+meloloskan skrip yang punya tabel di kolom 0, misalnya `local states =`
+atau `return {` di `speech_*.lua` dan `tuning.lua`. Perkiraan hanya
+ratusan dari ribuan skrip, jadi budget 2000 kemungkinan cukup, tapi
+belum terbukti pada `scripts.zip` asli. Kalau `scripts/strings.lua`
+berstatus `not_checked` setelah scan, berarti lebih dari 2000 file `.lua`
+lolos dan regex atau urutan scan perlu diperketat.
 
 ## Langkah berikutnya
 
