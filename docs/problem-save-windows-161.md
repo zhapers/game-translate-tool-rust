@@ -43,6 +43,38 @@ CI run #4 untuk `cb61212` hijau (11m10s), artifact
 `GT-Review-windows-portable` 4.818.025 bytes:
 https://github.com/zhapers/game-translate-tool-rust/actions/runs/52718468636/artifacts/18227292876
 
+## Terkonfirmasi (screenshot build `2956c29`)
+
+Build terbaru jalan — status bar `v0.1.0 (2956c29)` — dan Save masih
+gagal dengan path penuh di status bar:
+
+```text
+//?/D:/Mod Area/Modding Subtitle/dont-starve-together-work/projects/po_native/edits: The specified path is invalid. (os error 161)
+```
+
+Jadi bukan exe lama. Root cause kedua, masih keluarga yang sama:
+
+- `resolve()` engine (`pycompat.rs`) memakai `std::fs::canonicalize`,
+  yang di Windows mengembalikan path verbatim `\\?\D:\...`.
+- `py_path_str` (`po.rs`) menormalkan separator prefix itu menjadi
+  `//?/D:`, lalu `build_view` menyimpannya ke `view.json` (`doc.po`).
+- GUI lama hanya merapikan `/D:/...`, bukan `//?/D:/...`;
+  `joinPath` mempertahankannya, `write_text_atomic` menerimanya
+  sebagai path extended-length — bentuk `//?/` tidak valid
+  (extended path Windows harus persis `\\?\`), maka `161`.
+- Gagalnya di langkah pertama `saveTab`: `create_dir_all` folder
+  `edits` untuk journal `gui-pending.json`, jadi journal tidak
+  pernah tertulis dan edit hanya hidup di memori.
+
+Fix:
+
+- `po.rs`: `py_path_str` membuang penanda verbatim (`//?/` →
+  `D:`, `//?/UNC/` → `//`) + test regresi verbatim drive/UNC.
+- `app.js`: `parseView` menormalkan `doc.po` verbatim lama
+  (`//?/D:/...`, `\\?\D:\...`, `//?/UNC/...`, `\\?\UNC\...`)
+  ke path biasa, jadi workspace yang sudah terlanjur dibuat
+  tetap bisa save tanpa re-import.
+
 ## Yang belum terkonfirmasi
 
 Sul melaporkan error yang sama sesudah run #4. Belum bisa dipastikan dari

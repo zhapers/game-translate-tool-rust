@@ -87,9 +87,12 @@ function parseView(text, viewPath){
     idx: i + 1, uid: u.uid ?? "", source: u.source ?? "", target: u.target ?? "",
     status: (u.status || "new").trim() || "new", flags: u.flags || [], dirty: false,
   }));
-  // Old view.json on Windows may carry "/D:/..." (engine bug, os error
-  // 161 on save); strip the stray leading slash so the project opens.
-  const rawPo = doc.po ? doc.po.replace(/^\/([A-Za-z]:[\\/])/, "$1") : null;
+  // Old view.json on Windows may carry "/D:/..." or verbatim
+  // "//?/D:/..." / "\\?\UNC\..." (engine bug, os error 161 on save);
+  // normalize to plain "D:/..." / "//server/share/..." so it opens+saves.
+  const rawPo = doc.po ? doc.po.replace(/^\/([A-Za-z]:[\\/])/, "$1")
+    .replace(/^[\\/]{2}\?[\\/]UNC[\\/]/i, "//")
+    .replace(/^[\\/]{2}\?[\\/]/, "") : null;
   const po = rawPo ? (isAbs(rawPo) ? rawPo : joinPath(dirOf(viewPath), rawPo)) : null;
   return {viewPath, doc, rows, po, locale: doc.locale || "id",
     hash: /^[0-9a-fA-F]{64}$/.test(doc.po_sha256 || "") ? doc.po_sha256.toLowerCase() : null,

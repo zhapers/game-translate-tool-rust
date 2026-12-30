@@ -89,14 +89,24 @@ pub fn py_path_str(path: &Path) -> String {
                 // Normalize separators; the prefix already anchors the
                 // path, so no leading '/' may be added ("/D:/..." is an
                 // invalid pathname on Windows, os error 161).
-                parts.push(
-                    prefix
-                        .as_os_str()
-                        .to_string_lossy()
-                        .replace('\\', "/")
-                        .trim_end_matches('/')
-                        .to_string(),
-                )
+                let normalized = prefix
+                    .as_os_str()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_end_matches('/')
+                    .to_string();
+                // Verbatim prefix from canonicalize() ("\\?\D:",
+                // "\\?\UNC\...") becomes "//?/D:" / "//?/UNC/..." after
+                // separator normalization; "//?/..." is not a valid
+                // extended-length path (os error 161). Drop the marker.
+                let p = if let Some(rest) = normalized.strip_prefix("//?/UNC/") {
+                    format!("//{rest}")
+                } else if let Some(rest) = normalized.strip_prefix("//?/") {
+                    rest.to_string()
+                } else {
+                    normalized
+                };
+                parts.push(p);
             }
         }
     }
@@ -1231,6 +1241,16 @@ mod tests {
         );
         assert_eq!(
             py_path_str(Path::new(r"\\server\share\a.po")),
+            "//server/share/a.po"
+        );
+        // Verbatim prefix from canonicalize(): "//?/D:/..." and
+        // "//?/UNC/..." are ERROR_BAD_PATHNAME (os error 161).
+        assert_eq!(
+            py_path_str(Path::new(r"\\?\D:\Mod Area\po_native\view.json")),
+            "D:/Mod Area/po_native/view.json"
+        );
+        assert_eq!(
+            py_path_str(Path::new(r"\\?\UNC\server\share\a.po")),
             "//server/share/a.po"
         );
     }
