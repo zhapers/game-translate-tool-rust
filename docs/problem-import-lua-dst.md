@@ -183,6 +183,41 @@ yang punya tabel di kolom 0 (`map/static_layouts/*`, `misc_items.lua`,
 `primary` dan `supplemental` secara default, jadi sebelum import Sul perlu
 membatalkan centang file yang tidak diinginkan, atau deteksinya diperketat.
 
+## 7. AI Provider + Translate 1 klik dengan review draft (2026-12-31)
+
+Fitur baru di `4059f9a` (CI Windows hijau, 113 test passed, artifact
+`GT-Review-windows-portable` 5.808.693 bytes):
+
+- **Engine:** `providers.rs` ganti `OllamaProvider` dengan
+  `OpenAiCompatProvider` (ureq 2.12 + rustls, https; `POST
+  {base_url}/chat/completions`, `GET {base_url}/models`, header
+  `Authorization: Bearer` hanya kalau key ada). API key hanya dari env
+  (`--api-key-env`, default `GTRANS_API_KEY`). Command baru `ai-provider`
+  dan `ai-translate`; `translate --provider openai` wajib `--base-url` +
+  `--model`. Delta `gtrans.edits/1` dapat field opsional `fuzzy: true`
+  (lewati validasi token, tandai flag fuzzy di PO).
+- **GUI:** tombol **Settings** (Base URL, API Key, Test connection,
+  dropdown model + input manual) dan tombol **Translate**. Config
+  disimpan di `ai-provider.json` di folder portable; di Windows key
+  dienkripsi DPAPI (`secret_protect`/`secret_unprotect`), fallback
+  plaintext kalau DPAPI tidak tersedia. `run_engine` menyuntikkan
+  `GTRANS_API_KEY` ke proses engine, key tidak masuk argv/log/JSON.
+- **Alur Translate 1 klik:** pilih kategori (mis. Menu & UI di DST:
+  3.323 unit, 3.291 pending) lalu klik Translate. Engine menerjemahkan
+  baris yang terlihat (filtered, target kosong, belum ada draft) per
+  chunk 10. Hasil masuk `row.aiDraft` di memori + `work/ai-drafts.json`
+  (bukan PO, bukan journal, tidak ada save otomatis). Review per kalimat
+  di editor (`#ai-draft`, violation token, `#ai-approve`, `#ai-reject`)
+  atau ceklist `.ai-check` di antrean. Kalimat yang disetujui pindah ke
+  `row.target`/`dirty` (dengan `fuzzy:true` kalau token rusak), lalu
+  tombol Save menerapkannya lewat journal → delta → `apply-edits`.
+  Draft yang belum disetujui tetap tampil setelah Save.
+
+Smoke test engine dengan `gtrans.exe` artifact + mock server lokal:
+`ai-provider` daftar model OK, key salah → 401, `ai-translate` 2 item OK,
+key tidak muncul di stdout/stderr. Belum diuji dengan provider asli dan
+API key user.
+
 ## Langkah berikutnya
 
 1. Riset format `strings.lua` dan pilihan parser. File game dianggap
