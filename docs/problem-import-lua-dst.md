@@ -103,6 +103,23 @@ GUI:
 - **MINOR:** `.lua` yang bukan tabel bisa terdeteksi sebagai `csv`;
   token tanda baca memakai alokasi heap per token.
 
+Status: sebagian sudah diperbaiki di `5dec298` dan `7abf338` (CI hijau,
+102 test passed). Cek ulang oracle: deteksi `STRINGS =\n{`, verifikasi
+apply fullwidth, dedup `HashMap`, dan token tanda baca sudah benar, dan
+hasil `strings.lua` DST tetap **14.499 unit**.
+
+Temuan sisa dari cek ulang:
+
+- **PENTING:** regex `lua_table_re` di `sniff.rs` mengizinkan indentasi
+  sebelum `NAME = {`. Akibatnya baris di dalam fungsi seperti
+  `    self.data = {}` ikut cocok, sehingga skrip komponen dan prefab DST
+  biasa tetap terdeteksi sebagai `lua` dan memakan budget sampel scan
+  (maksimal 2000). `scripts/strings.lua` ada di akhir urutan abjad
+  `scripts.zip`, jadi pada scan folder DST penuh budget kemungkinan habis
+  sebelum sampai ke file itu. Perbaikan: jangkar regex ke kolom 0.
+- **MINOR:** pre-check `.lua` di `scan.rs` berjalan sebelum cek ukuran,
+  dan untuk entri BA2 seluruh entri didekompres dua kali.
+
 Status: sedang diperbaiki.
 
 ## Langkah berikutnya
