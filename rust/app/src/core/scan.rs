@@ -178,6 +178,7 @@ impl ScanReport {
 // ZIP helpers replicating gt/adapters/kcd_xml.py _entries validation.
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
 pub(crate) struct ZipEntryMeta {
     pub index: usize,
     pub name: String, // backslashes normalized to "/"
