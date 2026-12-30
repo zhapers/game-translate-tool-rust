@@ -123,7 +123,10 @@ regenerate the `.b64` file; do not commit the PNG.
   first portable release.
 - Category derivation is keyword-based; engine timeout kills the child
   process only, not the tree.
-- Ollama provider is HTTP only (no https); cloud providers not yet.
+- Translation providers: OpenAI-compatible path (OpenAI, OpenRouter, Groq,
+  local Ollama/9Router via `--base-url http://localhost:11434/v1`) over
+  HTTPS (ureq + rustls); API key only from env var. The dedicated `ollama`
+  provider was removed.
 - Windows behaviour (file picker, paths) is proven only when Sul runs
   the portable zip on her PC. CI green ≠ Windows verified.
 - Obligations ledger: 910 uncovered, 0 waived/attested/bound. Binding

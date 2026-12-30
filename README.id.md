@@ -64,6 +64,25 @@ flowchart LR
 4. **`apply`** — terjemahan ditulis kembali dalam format asli game, secara
    atomik, dengan backup.
 
+## 🤖 AI translate (OpenAI-compatible)
+
+`gtrans` bisa memakai provider OpenAI-compatible apa pun lewat HTTPS (OpenAI,
+OpenRouter, Groq, atau server lokal seperti Ollama / 9Router di
+`http://localhost:11434/v1`). API key dibaca dari environment variable, tidak
+pernah dari argv atau log (`--api-key-env`, default `GTRANS_API_KEY`).
+
+```sh
+gtrans ai-provider --base-url https://api.openai.com/v1 --json
+gtrans ai-translate request.json --base-url https://api.openai.com/v1 \
+  --model gpt-4o-mini --api-key-env OPENAI_API_KEY --json
+gtrans translate work/project.po --provider openai \
+  --base-url http://localhost:11434/v1 --model llama3.1 --json
+```
+
+Provider `ollama` khusus sudah dihapus; pakai `--provider openai` dengan
+`--base-url http://localhost:11434/v1`. Alias provider: `openai`,
+`openai-compatible`, `openrouter`, `groq`.
+
 ## 🧩 Format yang didukung
 
 | Format | Game / engine | Tulis kembali |
@@ -173,8 +192,8 @@ Status jujur, tanpa marketing:
 - 🚧 **Rilis portable Windows** — CI membangun zip di setiap push ke
   `main` (Actions → Artifacts); build bertag menjadi GitHub Release.
   Zip pertama menunggu uji di PC sungguhan.
-- ⏳ **Belum:** provider terjemahan cloud, adapter tambahan (Unity, Bethesda,
-  RPG Maker, Ren'Py…), konfirmasi in-game di game sungguhan.
+- ⏳ **Belum:** adapter tambahan (Unity, Bethesda, RPG Maker, Ren'Py…),
+  konfirmasi in-game di game sungguhan.
 
 ## 🤖 Dibangun bersama AI, secara jujur
 

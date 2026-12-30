@@ -5,7 +5,7 @@ description: Translate game text via the gtrans CLI — scan a game folder, extr
 
 # gtrans
 
-One binary, ten subcommands, `--json` on every command. Default output is
+One binary, twelve subcommands, `--json` on every command. Default output is
 human text (Indonesian); with `--json`, stdout is one JSON object and
 errors also emit `{"state":"error","error":"<message>"}` on stdout while
 stderr keeps the `GAGAL: <message>` line. Usage errors (bad flags/paths)
@@ -21,7 +21,11 @@ gtrans scan <game-dir> --out scan-report.json --json   # inventory, read-only
 gtrans stage scan-report.json --dest <project-dir> --json
 gtrans extract <game-dir> -o work/project.po --adapter larian_contentlist --json
 gtrans translate work/project.po --provider fake --json        # offline
-gtrans translate work/project.po --provider ollama --model translategemma:4b --json
+gtrans translate work/project.po --provider openai \
+  --base-url https://api.openai.com/v1 --model gpt-4o-mini --json
+gtrans ai-provider --base-url http://localhost:11434/v1 --json
+gtrans ai-translate request.json --base-url https://api.openai.com/v1 \
+  --model gpt-4o-mini --json
 gtrans validate work/project.po --json
 gtrans export-view work/project.po -o work/view.json --json
 gtrans apply work/project.po -o <out-dir> --json
@@ -32,6 +36,17 @@ gtrans build-archives <workspace> --out <out-dir> --json
 
 Adapters: `larian_contentlist`, `w3strings`, `kcd_xml`, `f4_strings`,
 `csv`, `json`, `lua`, `po`, `locres` (aliases accepted).
+
+## Providers
+
+OpenAI-compatible only: `--provider openai` (aliases `openai-compatible`,
+`openrouter`, `groq`) with explicit `--base-url` and `--model`. HTTPS is
+supported; local servers use `--base-url http://localhost:11434/v1`. API key
+comes from the env var named by `--api-key-env` (default `GTRANS_API_KEY`),
+never argv/logs. The old `ollama` provider is removed (`provider tidak
+dikenal: ollama`). `ai-provider` lists models (`GET {base-url}/models`);
+`ai-translate` takes `{"items":[{"uid","source"}]}` JSON and returns
+`results` + `errors`.
 
 ## Safety rules
 

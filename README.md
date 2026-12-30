@@ -62,6 +62,25 @@ flowchart LR
 4. **`apply`** — translations are written back in the game's original format,
    atomically, with backups.
 
+## 🤖 AI translate (OpenAI-compatible)
+
+`gtrans` talks to any OpenAI-compatible provider over HTTPS (OpenAI,
+OpenRouter, Groq, or a local server such as Ollama / 9Router at
+`http://localhost:11434/v1`). API key is read from an environment variable,
+never from argv or logs (`--api-key-env`, default `GTRANS_API_KEY`).
+
+```sh
+gtrans ai-provider --base-url https://api.openai.com/v1 --json
+gtrans ai-translate request.json --base-url https://api.openai.com/v1 \
+  --model gpt-4o-mini --api-key-env OPENAI_API_KEY --json
+gtrans translate work/project.po --provider openai \
+  --base-url http://localhost:11434/v1 --model llama3.1 --json
+```
+
+The dedicated `ollama` provider was removed; use `--provider openai` with
+`--base-url http://localhost:11434/v1` instead. Provider aliases:
+`openai`, `openai-compatible`, `openrouter`, `groq`.
+
 ## 🧩 Supported formats
 
 | Format | Game / engine | Write-back |
@@ -172,8 +191,8 @@ Honest status, no marketing:
 - 🚧 **Windows portable release** — CI builds the zip on every push to
   `main` (Actions → Artifacts); tagged builds become GitHub Releases.
   First zip awaits a real-PC test.
-- ⏳ **Not yet:** cloud translation providers, more adapters (Unity, Bethesda,
-  RPG Maker, Ren'Py…), in-game confirmation across real titles.
+- ⏳ **Not yet:** more adapters (Unity, Bethesda, RPG Maker, Ren'Py…),
+  in-game confirmation across real titles.
 
 ## 🤖 Built with AI, honestly
 

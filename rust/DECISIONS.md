@@ -110,3 +110,29 @@ results, replay results, fallback rate, obligations blockers, what is
 left. Wave 0 is `gt/providers/` plus recording and the front door.
 Consequences: The tangled wave-1 piece does not start until Sul approves
 the wave-0 checkpoint.
+
+## ADR-011: OpenAI-compatible provider replaces dedicated Ollama
+
+Status: accepted (2026-12-31)
+Context: The dedicated Ollama provider was HTTP-only (std TcpStream), so
+cloud providers and any HTTPS endpoint were out of reach. The review GUI
+needs one provider path for OpenAI, OpenRouter, Groq and local servers
+(Ollama/9Router via `/v1`).
+Decision: Replace `OllamaProvider` with `OpenAiCompatProvider` (ureq 2.12
++ rustls, https; gzip). Provider names `openai`, `openai-compatible`,
+`openrouter`, `groq` map to it; `ollama` now raises `provider tidak dikenal:
+ollama`. API keys come only from an env var (`--api-key-env`, default
+`GTRANS_API_KEY`), never argv or logs. `gtrans translate` for openai
+providers requires explicit `--base-url` and `--model`; `ai-provider` and
+`ai-translate` are new commands for the GUI. The delta schema
+`gtrans.edits/1` gains an optional boolean `fuzzy` field per edit: when true
+the edit bypasses validator rejection and sets the `fuzzy` PO flag; when
+absent or false behavior is unchanged. This is additive, so existing deltas
+still validate. The existing `translate` help text (help_text::TRANSLATE) is
+left untouched; the new `--api-key-env` option is documented only in
+README/SKILL and the new commands' help.
+Consequences: Behavior change for `--provider ollama` is deliberate and
+documented. Any delta consumer that emits `fuzzy` must send a JSON boolean.
+Provider error texts are new (`API key ditolak (HTTP 401): ...`, `model
+'...' tidak ditemukan di provider (HTTP 404): ...`); recorded replay cases
+for the old ollama provider no longer apply.
