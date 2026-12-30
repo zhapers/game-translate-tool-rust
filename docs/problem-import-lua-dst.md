@@ -79,6 +79,32 @@ Gap yang tersisa: engine belum memperbaiki sendiri sidecar lama yang
 berisi bentuk ini. Project yang di-import dengan build `5edb221` ke atas
 tidak kena, karena `py_path_str` sudah membuang penanda verbatim.
 
+## 5. Review adapter Lua (`d8e3356`): scan belum mengenali `strings.lua`
+
+Adapter `lua` sudah ada dan CI Windows hijau (100 test passed). Review
+oracle pada salinan `strings.lua` DST: parser dan apply benar,
+hasilnya **14.499 unit**, dan semuanya cocok dengan `msgctxt`/`msgid`
+di `strings.pot`. Tapi ada temuan yang harus diperbaiki sebelum tes di
+GUI:
+
+- **BLOCKER:** `looks_like_lua_table` di `sniff.rs` mensyaratkan `{` di
+  baris yang sama dengan `NAME =`. Di DST, `STRINGS =` ada di baris 47
+  dan `{` di baris 48, sedangkan `scan` hanya membaca head 4096 byte
+  (`DETECT_BYTES`) yang isinya komentar. Akibatnya **Scan game folder**
+  menandai `strings.lua` sebagai `unsupported_format`. Import langsung
+  kebetulan lolos karena membaca head 64 KB dan punya fallback `.lua`.
+- **PENTING:** apply gagal total kalau ada terjemahan yang diawali
+  karakter U+E000 sampai U+FFFF (mis. koma fullwidth `，`), karena
+  verifikasi memakai filter ikon controller (byte 238/239).
+- **PENTING:** setiap file `.lua` menghabiskan budget sampel `scan`
+  sebelum isinya dicek, jadi file `.po` bisa jadi `not_checked` di
+  folder game dengan banyak skrip.
+- **PENTING:** dedup uid di `finalize` O(n²).
+- **MINOR:** `.lua` yang bukan tabel bisa terdeteksi sebagai `csv`;
+  token tanda baca memakai alokasi heap per token.
+
+Status: sedang diperbaiki.
+
 ## Langkah berikutnya
 
 1. Riset format `strings.lua` dan pilihan parser. File game dianggap
