@@ -3,7 +3,11 @@
 Laporan buat AI/agent berikutnya. Baca `AGENTS.md` di root repo dulu.
 Panggil user **Sul**.
 
-Status: **aktif** (2026-12-30). Adapter Lua masih tahap riset.
+Status: **selesai untuk jalur dasar** (2026-12-31). Adapter Lua (`ba29c08`)
+berhasil membaca `strings.lua`, dan terjemahan tampil di game DST
+(screenshot menu "Buat dunia pertamamu?", "Sendirian", "Bersama").
+Baris yang belum diterjemahkan tetap Inggris, sesuai isi PO.
+Scan folder DST penuh (`scripts.zip` asli) belum diverifikasi.
 
 ## 1. Import `strings.lua` ditolak
 
