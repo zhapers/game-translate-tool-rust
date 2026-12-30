@@ -2408,7 +2408,11 @@ mod tests {
             normpath(Path::new("/a/b/../c/./d")),
             PathBuf::from("/a/c/d")
         );
+        // "/../x" is rooted but not absolute on Windows (no drive).
+        #[cfg(unix)]
         assert_eq!(normpath(Path::new("/../x")), PathBuf::from("/x"));
+        #[cfg(windows)]
+        assert_eq!(normpath(Path::new(r"C:\..\x")), PathBuf::from(r"C:\x"));
         assert_eq!(suffix_of(".zip"), "");
         assert_eq!(stem_of("a.tar.gz"), "a.tar");
         assert_eq!(stem_of(".zip"), ".zip");

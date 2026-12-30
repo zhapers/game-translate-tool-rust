@@ -426,7 +426,8 @@ mod tests {
             ledger.load().unwrap_err().0,
             format!(
                 "{}:1: header '# gt-ledger v1' tidak ditemukan",
-                path.display()
+                // py_path_str renders Windows paths with '/'.
+                path.display().to_string().replace('\\', "/")
             )
         );
         std::fs::write(&path, "# gt-ledger v1\nu1\ttarget").unwrap();

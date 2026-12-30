@@ -85,6 +85,18 @@ fn path_from_value(v: &Value) -> IResult<PathBuf> {
     }
 }
 
+/// Sidecar/view paths are written with py_path_str ('/' separators, no
+/// `\\?\` marker); the expected side is Path::display(). Identical on
+/// POSIX; on Windows fall back to comparing resolved paths.
+fn path_value_matches(v: &Value, expected: &Path) -> bool {
+    if v == &json!(expected.display().to_string()) {
+        return true;
+    }
+    cfg!(windows)
+        && v.as_str()
+            .is_some_and(|s| resolve(Path::new(s)) == resolve(expected))
+}
+
 fn inside(workspace: &Path, rel: &str) -> IResult<PathBuf> {
     let rel = export_relative(rel)?;
     let path = workspace.join(&rel);
@@ -837,7 +849,7 @@ fn build_inner(
         }
         let meta = read_sidecar(&po)?;
         if get_opt(&meta, "import_workspace")? != Some(&json!(workspace.display().to_string()))
-            || get(&meta, "source_root")? != &json!(workspace.join("staged").display().to_string())
+            || !path_value_matches(get(&meta, "source_root")?, &workspace.join("staged"))
             || match (
                 get_opt(&meta, "original_source_root")?,
                 get_opt(&imported, "source_root")?,
@@ -924,7 +936,7 @@ fn build_inner(
         }
         let snapshot = std::fs::read(&po).map_err(|e| io_ie(e, &po))?;
         let view_data = read_json_py(&view, "utf-8")?;
-        if get_opt(&view_data, "po")? != Some(&json!(po.display().to_string()))
+        if !get_opt(&view_data, "po")?.is_some_and(|v| path_value_matches(v, &po))
             || get_opt(&view_data, "po_sha256")?
                 != Some(&json!(super::pycompat::sha256_hex(&snapshot)))
         {

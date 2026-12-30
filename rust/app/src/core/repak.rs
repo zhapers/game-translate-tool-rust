@@ -453,7 +453,13 @@ pub(crate) mod pyhelp {
         if s == "/" || s == "//" || s == "." {
             return String::new();
         }
-        s.rsplit('/').next().unwrap_or("").to_string()
+        // Windows paths keep '\' separators here; on POSIX '\' is a
+        // legal name character, so only split on it under Windows.
+        #[cfg(windows)]
+        const SEPS: &[char] = &['/', '\\'];
+        #[cfg(not(windows))]
+        const SEPS: &[char] = &['/'];
+        s.rsplit(SEPS).next().unwrap_or("").to_string()
     }
 
     /// `Path.suffix`.

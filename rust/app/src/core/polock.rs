@@ -105,7 +105,11 @@ mod tests {
         let err = po_lock(&po, 0.0).unwrap_err();
         assert_eq!(
             err.0,
-            format!("PO sedang dikunci proses lain: {}", po.display())
+            // py_path_str renders Windows paths with '/'.
+            format!(
+                "PO sedang dikunci proses lain: {}",
+                po.display().to_string().replace('\\', "/")
+            )
         );
         drop(guard);
         let guard2 = po_lock(&po, 0.0).unwrap();
