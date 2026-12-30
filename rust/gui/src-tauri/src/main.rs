@@ -111,7 +111,7 @@ fn run_engine_blocking(args: Vec<String>, cwd: Option<String>, timeout_secs: u64
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(format!("{engine}: {e}")),
         }
     };
     Ok(EngineResult {
@@ -132,15 +132,20 @@ fn write_text_atomic(path: String, content: String) -> Result<(), String> {
     use std::io::Write;
     let p = Path::new(&path);
     if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let tmp = p.with_extension(format!("tmp-{}", std::process::id()));
     {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
     }
-    std::fs::rename(&tmp, p).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, p)
+        .map_err(|e| format!("{} -> {path}: {e}", tmp.display()))
 }
 
 #[tauri::command]
@@ -158,7 +163,7 @@ fn is_dir_empty(path: String) -> Result<bool, String> {
 fn list_dir(path: String) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     for e in std::fs::read_dir(&path).map_err(|e| format!("{path}: {e}"))? {
-        let e = e.map_err(|e| e.to_string())?;
+        let e = e.map_err(|e| format!("{path}: {e}"))?;
         names.push(e.file_name().to_string_lossy().into_owned());
     }
     names.sort();
@@ -206,7 +211,7 @@ fn open_path(path: String) -> Result<(), String> {
         c.arg(&path);
         c
     };
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    cmd.spawn().map(|_| ()).map_err(|e| format!("{path}: {e}"))
 }
 
 /// Portable root: folder containing the GUI exe. work/ lives here,
@@ -226,6 +231,11 @@ fn portable_root() -> String {
         }
     }
     ".".into()
+}
+
+#[tauri::command]
+fn build_info() -> String {
+    format!("v{} ({})", env!("CARGO_PKG_VERSION"), env!("GIT_HASH"))
 }
 
 #[tauri::command]
@@ -250,6 +260,7 @@ fn main() {
             file_sha256,
             open_path,
             startup_view_arg,
+            build_info,
             portable_root
         ])
         .run(tauri::generate_context!())

@@ -37,7 +37,29 @@ fn ensure_ico() {
     println!("cargo:rerun-if-changed=icons/icon.png");
 }
 
+fn emit_git_hash() {
+    // CI has no .git checkout guarantee for the hash we want shown;
+    // GITHUB_SHA is exact there. Locally fall back to git, then "dev".
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    let hash = std::env::var("GITHUB_SHA")
+        .ok()
+        .filter(|h| h.len() >= 7)
+        .map(|h| h[..7].to_string())
+        .or_else(|| {
+            std::process::Command::new("git")
+                .args(["rev-parse", "--short=7", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|h| !h.is_empty())
+        })
+        .unwrap_or_else(|| "dev".into());
+    println!("cargo:rustc-env=GIT_HASH={hash}");
+}
+
 fn main() {
+    emit_git_hash();
     ensure_ico();
     tauri_build::build()
 }
