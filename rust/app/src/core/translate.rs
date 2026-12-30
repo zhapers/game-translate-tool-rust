@@ -504,6 +504,146 @@ pub fn translate_po_opts(
     Ok(report)
 }
 
+/// One translated item returned by `translate_items`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemResult {
+    pub uid: String,
+    pub target: String,
+    pub violations: Vec<Violation>,
+}
+
+enum ItemWorkerResult {
+    Done(usize, String, Vec<Violation>),
+    ProviderFailed(String),
+    Fatal(String),
+}
+
+/// Translate an in-memory list of (uid, source) items without touching PO
+/// or ledger. Result order matches `items`. ProviderError aborts new work;
+/// completed items are still returned.
+pub fn translate_items(
+    provider: &dyn Provider,
+    items: &[(String, String)],
+    source_lang: &str,
+    target_lang: &str,
+    locale: &str,
+    concurrency: i64,
+) -> GtResult<(Vec<ItemResult>, Vec<String>)> {
+    if concurrency < 1 {
+        return Err(GtError::new("concurrency minimal 1"));
+    }
+    let total = items.len();
+    let mut errors: Vec<String> = Vec::new();
+    if total == 0 {
+        return Ok((Vec::new(), errors));
+    }
+    let abort = Arc::new(AtomicBool::new(false));
+    let queue: Arc<Mutex<VecDeque<usize>>> = Arc::new(Mutex::new((0..total).collect()));
+    let (tx, rx) = std::sync::mpsc::channel::<ItemWorkerResult>();
+    let workers = (concurrency as usize).min(total);
+    let mut fatal: Option<GtError> = None;
+    let mut results: Vec<(usize, String, Vec<Violation>)> = Vec::new();
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let (queue, tx, abort) = (queue.clone(), tx.clone(), abort.clone());
+            let source_lang = source_lang.to_string();
+            let target_lang = target_lang.to_string();
+            let locale = locale.to_string();
+            scope.spawn(move || {
+                loop {
+                    if abort.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let Some(pos) = queue.lock().unwrap().pop_front() else {
+                        return;
+                    };
+                    let (uid, source) = &items[pos];
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                        || -> Result<(String, Vec<Violation>), ProviderError> {
+                            let mut target =
+                                provider.translate(source, &source_lang, &target_lang, false)?;
+                            let mut violations: Vec<Violation> =
+                                validate_unit(uid, source, &target, &locale, false)
+                                    .into_iter()
+                                    .filter(|v| v.severity == "error")
+                                    .collect();
+                            if !violations.is_empty() && !abort.load(Ordering::SeqCst) {
+                                target = provider.translate(
+                                    source,
+                                    &source_lang,
+                                    &target_lang,
+                                    true,
+                                )?;
+                                violations =
+                                    validate_unit(uid, source, &target, &locale, false)
+                                        .into_iter()
+                                        .filter(|v| v.severity == "error")
+                                        .collect();
+                            }
+                            Ok((target, violations))
+                        },
+                    ));
+                    let message = match result {
+                        Ok(Ok((target, violations))) => {
+                            ItemWorkerResult::Done(pos, target, violations)
+                        }
+                        Ok(Err(exc)) => {
+                            abort.store(true, Ordering::SeqCst);
+                            ItemWorkerResult::ProviderFailed(exc.0)
+                        }
+                        Err(payload) => {
+                            let text = payload
+                                .downcast_ref::<&str>()
+                                .map(|s| s.to_string())
+                                .or_else(|| payload.downcast_ref::<String>().cloned())
+                                .unwrap_or_else(|| "worker panicked".to_string());
+                            ItemWorkerResult::Fatal(text)
+                        }
+                    };
+                    if tx.send(message).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut aborted = false;
+        while !aborted {
+            let Ok(message) = rx.recv() else { break };
+            match message {
+                ItemWorkerResult::ProviderFailed(text) => {
+                    errors.push(text);
+                    aborted = true;
+                }
+                ItemWorkerResult::Fatal(text) => {
+                    if fatal.is_none() {
+                        fatal = Some(GtError::new(text));
+                    }
+                }
+                ItemWorkerResult::Done(pos, target, violations) => {
+                    results.push((pos, target, violations));
+                }
+            }
+        }
+        drop(rx);
+    });
+
+    if let Some(e) = fatal {
+        return Err(e);
+    }
+    results.sort_by_key(|(pos, _, _)| *pos);
+    let out = results
+        .into_iter()
+        .map(|(pos, target, violations)| ItemResult {
+            uid: items[pos].0.clone(),
+            target,
+            violations,
+        })
+        .collect();
+    Ok((out, errors))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,5 +664,28 @@ mod tests {
     fn report_defaults() {
         let r = TranslationReport::default();
         assert_eq!((r.total, r.remaining, r.errors.len()), (0, 0, 0));
+    }
+
+    #[test]
+    fn translate_items_basic_and_order() {
+        let items = vec![
+            ("u2".to_string(), "Second".to_string()),
+            ("u1".to_string(), "First".to_string()),
+        ];
+        let (results, errors) =
+            translate_items(&FakeProvider, &items, "en", "id", "id", 2).unwrap();
+        assert!(errors.is_empty());
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].uid, "u2");
+        assert_eq!(results[0].target, "[ID] Second");
+        assert_eq!(results[1].uid, "u1");
+        assert_eq!(results[1].target, "[ID] First");
+        assert!(results.iter().all(|r| r.violations.is_empty()));
+    }
+
+    #[test]
+    fn translate_items_concurrency_zero() {
+        let err = translate_items(&FakeProvider, &[], "en", "id", "id", 0).unwrap_err();
+        assert_eq!(err.0, "concurrency minimal 1");
     }
 }

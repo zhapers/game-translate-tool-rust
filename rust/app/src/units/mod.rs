@@ -27,6 +27,8 @@ const COMMANDS: &[&str] = &[
     "translate",
     "import-folder",
     "build-archives",
+    "ai-provider",
+    "ai-translate",
 ];
 
 fn usage(cmd: &str) -> String {
@@ -42,6 +44,8 @@ fn usage(cmd: &str) -> String {
         "translate" => "Usage: gtrans translate [OPTIONS] {po}".into(),
         "import-folder" => "Usage: gtrans import-folder [OPTIONS] {sources}...".into(),
         "build-archives" => "Usage: gtrans build-archives [OPTIONS] {workspace}".into(),
+        "ai-provider" => "Usage: gtrans ai-provider [OPTIONS]".into(),
+        "ai-translate" => "Usage: gtrans ai-translate [OPTIONS] {request}".into(),
         _ => unreachable!(),
     }
 }
@@ -59,6 +63,8 @@ fn help_for(cmd: &str) -> &'static str {
         "translate" => help_text::TRANSLATE,
         "import-folder" => help_text::IMPORT_FOLDER,
         "build-archives" => help_text::BUILD_ARCHIVES,
+        "ai-provider" => help_text::AI_PROVIDER,
+        "ai-translate" => help_text::AI_TRANSLATE,
         _ => unreachable!(),
     }
 }
@@ -249,6 +255,7 @@ fn opts_for(cmd: &str) -> Vec<Opt> {
             val("--provider"),
             val("--model"),
             val("--base-url"),
+            val("--api-key-env"),
             val("--ledger"),
             Opt {
                 long: "--limit",
@@ -283,6 +290,37 @@ fn opts_for(cmd: &str) -> Vec<Opt> {
             json_flag,
         ],
         "build-archives" => vec![req("--out"), json_flag],
+        "ai-provider" => vec![
+            req("--base-url"),
+            val("--api-key-env"),
+            Opt {
+                long: "--timeout",
+                short: None,
+                kind: OptKind::FloatRange(10.0, "x>=10.0"),
+                required: false,
+            },
+            json_flag,
+        ],
+        "ai-translate" => vec![
+            req("--base-url"),
+            req("--model"),
+            val("--api-key-env"),
+            val("--source-lang"),
+            val("--target-lang"),
+            Opt {
+                long: "--concurrency",
+                short: None,
+                kind: OptKind::IntRange(1, Some(16), "1<=x<=16"),
+                required: false,
+            },
+            Opt {
+                long: "--timeout",
+                short: None,
+                kind: OptKind::FloatRange(10.0, "x>=10.0"),
+                required: false,
+            },
+            json_flag,
+        ],
         _ => unreachable!(),
     }
 }
@@ -295,6 +333,8 @@ fn positionals_for(cmd: &str) -> Vec<(&'static str, &'static str)> {
         "apply-edits" => vec![("po", "file"), ("edits", "file")],
         "import-folder" => vec![("sources", "path")],
         "build-archives" => vec![("workspace", "path")],
+        "ai-provider" => vec![],
+        "ai-translate" => vec![("request", "file")],
         _ => unreachable!(),
     }
 }
@@ -703,6 +743,8 @@ fn dispatch(cmd: &str, p: &Parsed) -> ExitCode {
         "translate" => cmd_translate(p),
         "import-folder" => cmd_import_folder(p),
         "build-archives" => cmd_build_archives(p),
+        "ai-provider" => cmd_ai_provider(p),
+        "ai-translate" => cmd_ai_translate(p),
         _ => unreachable!(),
     }
 }
@@ -1074,10 +1116,31 @@ fn cmd_translate(p: &Parsed) -> ExitCode {
         .map(|n| n as i64)
         .unwrap_or(2);
     let dry_run = p.has("--dry-run");
+    let provider_name = p.get("--provider").unwrap_or("fake");
+    let is_openai = matches!(
+        provider_name,
+        "openai" | "openai-compatible" | "openrouter" | "groq"
+    );
+    let (model, base_url) = if is_openai {
+        let Some(model) = p.get("--model") else {
+            return fail_err(p.json(), &GtError::new("provider openai butuh --base-url dan --model"));
+        };
+        let Some(base_url) = p.get("--base-url") else {
+            return fail_err(p.json(), &GtError::new("provider openai butuh --base-url dan --model"));
+        };
+        (model, base_url)
+    } else {
+        (
+            p.get("--model").unwrap_or("translategemma:4b"),
+            p.get("--base-url").unwrap_or("http://127.0.0.1:11434"),
+        )
+    };
+    let api_key = env_key(p);
     let mut provider = match providers::make_provider(
-        p.get("--provider").unwrap_or("fake"),
-        p.get("--model").unwrap_or("translategemma:4b"),
-        p.get("--base-url").unwrap_or("http://127.0.0.1:11434"),
+        provider_name,
+        model,
+        base_url,
+        api_key.as_deref(),
         timeout,
     ) {
         Ok(pr) => pr,
@@ -1166,6 +1229,139 @@ fn cmd_translate(p: &Parsed) -> ExitCode {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
+}
+
+fn env_key(p: &Parsed) -> Option<String> {
+    let name = p.get("--api-key-env").unwrap_or("GTRANS_API_KEY");
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+}
+
+fn cmd_ai_provider(p: &Parsed) -> ExitCode {
+    let base = p.get("--base-url").unwrap();
+    let timeout: f64 = p
+        .get("--timeout")
+        .and_then(|v| py_float_parse(v))
+        .unwrap_or(60.0);
+    let key = env_key(p);
+    let models = match providers::list_models(base, key.as_deref(), timeout) {
+        Ok(m) => m,
+        Err(e) => return fail_err(p.json(), &GtError::new(e.0)),
+    };
+    if p.json() {
+        print_json(&json!({"state": "ready", "models": models}));
+        return ExitCode::SUCCESS;
+    }
+    if models.is_empty() {
+        println!("server tidak mendukung daftar model");
+        return ExitCode::SUCCESS;
+    }
+    for model in &models {
+        println!("{model}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn cmd_ai_translate(p: &Parsed) -> ExitCode {
+    let request_path = PathBuf::from(&p.pos[0]);
+    let base = p.get("--base-url").unwrap();
+    let model = p.get("--model").unwrap();
+    let target_lang = p.get("--target-lang").unwrap_or("id");
+    let source_lang = p.get("--source-lang").unwrap_or("en");
+    let locale = target_lang;
+    let timeout: f64 = p
+        .get("--timeout")
+        .and_then(|v| py_float_parse(v))
+        .unwrap_or(240.0);
+    let concurrency: i64 = p
+        .get("--concurrency")
+        .and_then(py_int)
+        .map(|n| n as i64)
+        .unwrap_or(2);
+    let items = match read_request_items(&request_path) {
+        Ok(items) => items,
+        Err(e) => return fail_err(p.json(), &e),
+    };
+    let key = env_key(p);
+    let provider = match providers::make_provider(
+        "openai",
+        model,
+        base,
+        key.as_deref(),
+        timeout,
+    ) {
+        Ok(pr) => pr,
+        Err(e) => return fail_err(p.json(), &e),
+    };
+    let (results, errors) = match translate::translate_items(
+        &*provider,
+        &items,
+        source_lang,
+        target_lang,
+        locale,
+        concurrency,
+    ) {
+        Ok(pair) => pair,
+        Err(e) => return fail_err(p.json(), &e),
+    };
+    if p.json() {
+        print_json(&json!({
+            "state": if errors.is_empty() { "ready" } else { "error" },
+            "results": results.iter().map(|r| json!({
+                "uid": r.uid,
+                "target": r.target,
+                "violations": r.violations.iter().map(|v| json!({
+                    "code": v.code,
+                    "detail": v.detail,
+                    "severity": v.severity,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "errors": errors,
+        }));
+        if !errors.is_empty() {
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+    println!("{} item selesai", results.len());
+    if !errors.is_empty() {
+        for message in &errors {
+            eprintln!("error: {message}");
+        }
+        return ExitCode::from(2);
+    }
+    ExitCode::SUCCESS
+}
+
+fn read_request_items(path: &Path) -> Result<Vec<(String, String)>, GtError> {
+    let text = pycompat::read_text_utf8(path)?;
+    let data: Value =
+        serde_json::from_str(&text).map_err(|e| GtError::new(py_json_error(&text, &e)))?;
+    let Some(data) = data.as_object() else {
+        return Err(GtError::new("request harus objek JSON"));
+    };
+    let items = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| GtError::new("request harus punya array items"))?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            return Err(GtError::new("setiap item harus objek"));
+        };
+        let uid = obj
+            .get("uid")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| GtError::new("setiap item butuh uid non-kosong"))?;
+        let source = obj
+            .get("source")
+            .and_then(Value::as_str)
+            .ok_or_else(|| GtError::new("setiap item butuh source string"))?;
+        out.push((uid.to_string(), source.to_string()));
+    }
+    Ok(out)
 }
 
 fn cmd_import_folder(p: &Parsed) -> ExitCode {

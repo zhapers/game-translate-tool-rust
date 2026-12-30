@@ -90,7 +90,9 @@ fn decode_utf8_py(bytes: &[u8]) -> GtResult<String> {
     })
 }
 
-fn read_delta(edits_path: &Path) -> GtResult<(String, String, String, Vec<(String, String)>)> {
+fn read_delta(
+    edits_path: &Path,
+) -> GtResult<(String, String, String, Vec<(String, String, bool)>)> {
     let data = parse_json_py(&read_text_utf8_py(edits_path)?)?;
     if !data.is_object() {
         return Err(GtError::new("delta harus objek JSON"));
@@ -130,7 +132,7 @@ fn read_delta(edits_path: &Path) -> GtResult<(String, String, String, Vec<(Strin
         return Err(GtError::new("edits harus array dengan 1-50 entri"));
     }
     let mut seen: HashSet<String> = HashSet::new();
-    let mut clean: Vec<(String, String)> = Vec::new();
+    let mut clean: Vec<(String, String, bool)> = Vec::new();
     for entry in edits {
         if !entry.is_object() {
             return Err(GtError::new("setiap edit harus objek"));
@@ -141,11 +143,22 @@ fn read_delta(edits_path: &Path) -> GtResult<(String, String, String, Vec<(Strin
             .keys()
             .map(|k| k.as_str())
             .collect();
-        if keys != HashSet::from(["uid", "target"]) {
+        let has_fuzzy = keys.contains("fuzzy");
+        let allowed: HashSet<&str> = if has_fuzzy {
+            HashSet::from(["uid", "target", "fuzzy"])
+        } else {
+            HashSet::from(["uid", "target"])
+        };
+        if keys != allowed {
             return Err(GtError::new("edit hanya boleh punya field uid dan target"));
         }
         let uid = entry.get("uid").unwrap();
         let target = entry.get("target").unwrap();
+        let fuzzy = match entry.get("fuzzy") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(GtError::new("fuzzy harus boolean")),
+        };
         if !matches!(uid, Value::String(s) if !py_strip(s).is_empty()
             && !s.chars().any(|c| (c as u32) < 32 || c as u32 == 127))
         {
@@ -158,7 +171,7 @@ fn read_delta(edits_path: &Path) -> GtResult<(String, String, String, Vec<(Strin
         if !seen.insert(uid.clone()) {
             return Err(GtError::new(format!("uid duplikat di delta: {uid}")));
         }
-        clean.push((uid, target.as_str().unwrap().to_string()));
+        clean.push((uid, target.as_str().unwrap().to_string(), fuzzy));
     }
     Ok((batch_id, created_at, base_hash, clean))
 }
@@ -171,7 +184,7 @@ struct Ctx {
     batch_id: String,
     created_at: String,
     payload_hash: String,
-    edits: Vec<(String, String)>,
+    edits: Vec<(String, String, bool)>,
     journal_file: PathBuf,
     result_path: PathBuf,
     batch_log: BatchLog,
@@ -350,7 +363,7 @@ pub fn apply_edits(
             &Value::Array(
                 edits
                     .iter()
-                    .map(|(uid, target)| {
+                    .map(|(uid, target, _)| {
                         json_obj(vec![
                             ("target", Value::from(target.clone())),
                             ("uid", Value::from(uid.clone())),
@@ -508,7 +521,7 @@ pub fn apply_edits(
     }
 
     let mut errors: Vec<Value> = Vec::new();
-    for (uid, target) in &edits {
+    for (uid, target, fuzzy) in &edits {
         let Some(&i) = index.get(uid) else {
             errors.push(json_obj(vec![
                 ("uid", Value::from(uid.clone())),
@@ -534,7 +547,7 @@ pub fn apply_edits(
             ]));
             continue;
         }
-        if !target.is_empty() {
+        if !*fuzzy && !target.is_empty() {
             for violation in validate_unit(uid, &entry.msgid, target, &locale, false) {
                 if violation.severity == "error" {
                     errors.push(json_obj(vec![
@@ -560,10 +573,14 @@ pub fn apply_edits(
     }
 
     // set msgstr in memory
-    for (uid, target) in &edits {
+    for (uid, target, fuzzy) in &edits {
         let entry = &mut po.entries[index[uid]];
         entry.msgstr = target.clone();
-        if let Some(position) = entry.flags.iter().position(|f| f == "fuzzy") {
+        if *fuzzy {
+            if !entry.flags.iter().any(|f| f == "fuzzy") {
+                entry.flags.push("fuzzy".to_string());
+            }
+        } else if let Some(position) = entry.flags.iter().position(|f| f == "fuzzy") {
             entry.flags.remove(position);
         }
     }
@@ -600,11 +617,15 @@ pub fn apply_edits(
                 Value::Array(
                     edits
                         .iter()
-                        .map(|(uid, target)| {
-                            json_obj(vec![
+                        .map(|(uid, target, fuzzy)| {
+                            let mut pairs = vec![
                                 ("uid", Value::from(uid.clone())),
                                 ("target", Value::from(target.clone())),
-                            ])
+                            ];
+                            if *fuzzy {
+                                pairs.push(("fuzzy", Value::Bool(true)));
+                            }
+                            json_obj(pairs)
                         })
                         .collect(),
                 ),
@@ -736,6 +757,108 @@ mod tests {
             result.get("status").and_then(Value::as_str),
             Some("already_applied")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_delta(po: &Path, delta: &Path, batch_id: &str, edits: &str) -> GtResult<Value> {
+        let base = sha256_file(po).unwrap();
+        std::fs::write(
+            delta,
+            format!(
+                "{{\"schema\": \"gtrans.edits/1\", \"batch_id\": \"{batch_id}\", \"created_at\": \"2026-12-30T00:00:00Z\", \"base_po_sha256\": \"{base}\", \"edits\": {edits}}}"
+            ),
+        )
+        .unwrap();
+        apply_edits(po, delta, None, None)
+    }
+
+    #[test]
+    fn fuzzy_true_bypasses_validation_and_sets_flag() {
+        let dir = temp_dir("fuzzy-true");
+        let po = dir.join("project.po");
+        std::fs::write(
+            &po,
+            "msgid \"\"\nmsgstr \"\"\n\"Language: id\\n\"\n\nmsgctxt \"a::1\"\nmsgid \"Hello {0}\"\nmsgstr \"\"\n",
+        )
+        .unwrap();
+        let delta = dir.join("b1.json");
+        let result = write_delta(
+            &po,
+            &delta,
+            "b1",
+            "[{\"uid\": \"a::1\", \"target\": \"Halo\", \"fuzzy\": true}]",
+        )
+        .unwrap();
+        assert_eq!(result.get("status").and_then(Value::as_str), Some("applied"));
+        let text = std::fs::read_to_string(&po).unwrap();
+        assert!(text.contains("#, fuzzy"), "{text}");
+        assert!(text.contains("msgstr \"Halo\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_token_without_fuzzy_is_rejected() {
+        let dir = temp_dir("fuzzy-reject");
+        let po = dir.join("project.po");
+        std::fs::write(
+            &po,
+            "msgid \"\"\nmsgstr \"\"\n\"Language: id\\n\"\n\nmsgctxt \"a::1\"\nmsgid \"Hello {0}\"\nmsgstr \"\"\n",
+        )
+        .unwrap();
+        let delta = dir.join("b2.json");
+        let result = write_delta(
+            &po,
+            &delta,
+            "b2",
+            "[{\"uid\": \"a::1\", \"target\": \"Halo\"}]",
+        )
+        .unwrap();
+        assert_eq!(result.get("status").and_then(Value::as_str), Some("rejected"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fuzzy_true_on_already_fuzzy_keeps_single_flag() {
+        let dir = temp_dir("fuzzy-once");
+        let po = dir.join("project.po");
+        std::fs::write(
+            &po,
+            "msgid \"\"\nmsgstr \"\"\n\"Language: id\\n\"\n\nmsgctxt \"a::1\"\n#, fuzzy\nmsgid \"Hello {0}\"\nmsgstr \"lama\"\n",
+        )
+        .unwrap();
+        let delta = dir.join("b3.json");
+        let result = write_delta(
+            &po,
+            &delta,
+            "b3",
+            "[{\"uid\": \"a::1\", \"target\": \"Halo\", \"fuzzy\": true}]",
+        )
+        .unwrap();
+        assert_eq!(result.get("status").and_then(Value::as_str), Some("applied"));
+        let text = std::fs::read_to_string(&po).unwrap();
+        assert_eq!(text.matches("fuzzy").count(), 1, "{text}");
+        assert!(text.contains("msgstr \"Halo\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fuzzy_non_bool_is_delta_error() {
+        let dir = temp_dir("fuzzy-type");
+        let po = dir.join("project.po");
+        std::fs::write(
+            &po,
+            "msgid \"\"\nmsgstr \"\"\n\"Language: id\\n\"\n\nmsgctxt \"a::1\"\nmsgid \"Hello\"\nmsgstr \"\"\n",
+        )
+        .unwrap();
+        let delta = dir.join("b4.json");
+        let err = write_delta(
+            &po,
+            &delta,
+            "b4",
+            "[{\"uid\": \"a::1\", \"target\": \"Halo\", \"fuzzy\": \"yes\"}]",
+        )
+        .unwrap_err();
+        assert_eq!(err.0, "fuzzy harus boolean");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

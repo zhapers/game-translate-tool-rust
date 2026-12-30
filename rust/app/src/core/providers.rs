@@ -1,23 +1,11 @@
-//! Port of gt/providers/{base,fake,ollama,__init__}.py (sync trait; the
-//! Python originals are async, concurrency lives in translate.rs).
-//!
-//! Ollama HTTP is std::net::TcpStream only (ponytail: no async/http dep).
-//! Consequences vs httpx: http:// only (https base_url gets the httpx
-//! unsupported-protocol ProviderError text instead of a TLS request),
-//! proxy env vars are ignored (httpx trust_env honours them), no
-//! connection pooling (httpx pool timeout is moot), gzip/deflate bodies
-//! are decoded, brotli/zstd are not requested. Upgrade path if Sul needs
-//! https/proxy Ollama: a TLS-capable client dep (e.g. ureq+rustls).
+//! Providers: Provider trait, FakeProvider, OpenAiCompatProvider (OpenAI,
+//! OpenRouter, Groq, local Ollama/9Router via OpenAI-compatible /v1), and
+//! make_provider. HTTP via ureq + rustls (https), API key from env only.
 //!
 //! Wave-0 review items in pure Rust: lone-surrogate text cannot exist in
-//! a Rust String (Python build_prompt returns it, then httpx JSON UTF-8
-//! encoding raises UnicodeEncodeError, not ProviderError; here such text
-//! is rejected earlier by whatever decoded the PO/argv), and `strict`
-//! is a typed bool (Python truthiness of non-bool has no Rust analogue).
+//! a Rust String, and `strict` is a typed bool.
 
 use std::fmt;
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -514,24 +502,30 @@ pub(crate) fn py_truthy(v: &Value) -> bool {
     }
 }
 
-/// gt.providers.ollama.OllamaProvider.
+
+/// OpenAI-compatible chat provider (OpenAI, OpenRouter, Groq, local
+/// Ollama/9Router via /v1). HTTPS via ureq + rustls; API key comes from an
+/// env var and is never logged.
 #[derive(Debug, Clone)]
-pub struct OllamaProvider {
+pub struct OpenAiCompatProvider {
     pub model: String,
     pub base_url: String,
+    pub api_key: Option<String>,
     pub timeout: f64,
     pub retries: i64,
     pub retry_delay: f64,
 }
 
-impl OllamaProvider {
-    pub fn new(model: &str, base_url: &str, timeout: f64) -> Self {
-        Self::with_options(model, base_url, timeout, 3, 1.0)
+impl OpenAiCompatProvider {
+    pub fn new(model: &str, base_url: &str, api_key: Option<&str>, timeout: f64) -> Self {
+        Self::with_options(model, base_url, api_key, timeout, 3, 1.0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn with_options(
         model: &str,
         base_url: &str,
+        api_key: Option<&str>,
         timeout: f64,
         retries: i64,
         retry_delay: f64,
@@ -539,6 +533,7 @@ impl OllamaProvider {
         Self {
             model: model.to_string(),
             base_url: base_url.trim_end_matches('/').to_string(),
+            api_key: api_key.filter(|k| !k.is_empty()).map(|k| k.to_string()),
             timeout,
             retries: retries.max(0),
             retry_delay,
@@ -556,236 +551,53 @@ impl OllamaProvider {
         Ok(())
     }
 
-    /// One POST /api/chat. Err(String) is the httpx TransportError text
-    /// Python interpolates into "gagal menghubungi Ollama di ...".
-    fn post_chat(&self, payload: &Value) -> Result<(u16, String), String> {
-        let (host_header, addr_host, port, prefix) = parse_base_url(&self.base_url)?;
-        let body = json_dumps(payload, &JsonOpts::utf8_separators_compact());
-        let path = format!("{prefix}/api/chat");
-        // Header set/order mirrors httpx 0.28 (observed on the wire).
-        let request = format!(
-            "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: */*\r\n\
-             Accept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n\
-             User-Agent: python-httpx/0.28.1\r\nContent-Length: {}\r\n\
-             Content-Type: application/json\r\n\r\n{body}",
-            body.len()
-        );
-
-        let addrs: Vec<_> = match (addr_host.as_str(), port).to_socket_addrs() {
-            Ok(iter) => iter.collect(),
-            Err(_) => return Err(String::new()), // httpx ConnectError str is "" on DNS failure
-        };
-        if addrs.is_empty() {
-            return Err(String::new());
+    fn send_post(&self, body: &str) -> Result<(u16, String), String> {
+        let url = format!("{}/chat/completions", self.base_url);
+        let mut request = http_agent(self.timeout)
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .set("Connection", "close");
+        if let Some(key) = &self.api_key {
+            request = request.set("Authorization", &format!("Bearer {key}"));
         }
-        let mut stream = None;
-        for addr in &addrs {
-            if let Ok(s) = TcpStream::connect_timeout(addr, Duration::from_secs_f64(10.0)) {
-                stream = Some(s);
-                break;
-            }
-        }
-        let mut stream = match stream {
-            Some(s) => s,
-            // httpx collapses connect failures to this str(exc).
-            None => return Err("All connection attempts failed".to_string()),
-        };
-        let _ = stream.set_write_timeout(Some(Duration::from_secs_f64(30.0)));
-        if self.timeout > 0.0 && self.timeout.is_finite() {
-            let _ = stream.set_read_timeout(Some(Duration::from_secs_f64(self.timeout)));
-        }
-        stream
-            .write_all(request.as_bytes())
-            .map_err(|e| transport_text(&e))?;
-        let mut raw = Vec::new();
-        let mut buf = [0u8; 16384];
-        let header_end;
-        loop {
-            if let Some(pos) = find_subslice(&raw, b"\r\n\r\n") {
-                header_end = pos + 4;
-                break;
-            }
-            match stream.read(&mut buf) {
-                Ok(0) => return Err("Server disconnected without sending a response.".into()),
-                Ok(n) => raw.extend_from_slice(&buf[..n]),
-                Err(e) => return Err(transport_text(&e)),
-            }
-        }
-        let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
-        let mut lines = head.split("\r\n");
-        let status_line = lines.next().unwrap_or("");
-        let status: u16 = status_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| "Illegal HTTP response line".to_string())?;
-        let mut content_length: Option<usize> = None;
-        let mut chunked = false;
-        let mut encoding = String::new();
-        for line in lines {
-            if let Some((k, v)) = line.split_once(':') {
-                let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-                match k.as_str() {
-                    "content-length" => content_length = v.parse().ok(),
-                    "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
-                    "content-encoding" => encoding = v.to_ascii_lowercase(),
-                    _ => {}
-                }
-            }
-        }
-        let mut body_bytes: Vec<u8> = raw.split_off(header_end);
-        if chunked {
-            loop {
-                if let Some(decoded) = decode_chunked(&body_bytes) {
-                    body_bytes = decoded;
-                    break;
-                }
-                match stream.read(&mut buf) {
-                    Ok(0) => {
-                        return Err(
-                            "peer closed connection without sending complete message body".into(),
-                        );
-                    }
-                    Ok(n) => body_bytes.extend_from_slice(&buf[..n]),
-                    Err(e) => return Err(transport_text(&e)),
-                }
-            }
-        } else if let Some(len) = content_length {
-            while body_bytes.len() < len {
-                match stream.read(&mut buf) {
-                    Ok(0) => {
-                        return Err(
-                            "peer closed connection without sending complete message body".into(),
-                        );
-                    }
-                    Ok(n) => body_bytes.extend_from_slice(&buf[..n]),
-                    Err(e) => return Err(transport_text(&e)),
-                }
-            }
-            body_bytes.truncate(len);
-        } else {
-            loop {
-                match stream.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => body_bytes.extend_from_slice(&buf[..n]),
-                    Err(e) => return Err(transport_text(&e)),
-                }
-            }
-        }
-        let decoded = match encoding.as_str() {
-            "gzip" => {
-                let mut out = Vec::new();
-                flate2::read::GzDecoder::new(&body_bytes[..])
-                    .read_to_end(&mut out)
-                    .map_err(|_| {
-                        "Error -3 while decompressing data: incorrect header check".to_string()
-                    })?;
-                out
-            }
-            "deflate" => {
-                let mut out = Vec::new();
-                flate2::read::ZlibDecoder::new(&body_bytes[..])
-                    .read_to_end(&mut out)
-                    .map_err(|_| {
-                        "Error -3 while decompressing data: incorrect header check".to_string()
-                    })?;
-                out
-            }
-            _ => body_bytes,
-        };
-        // httpx Response.text: charset from content-type else utf-8 with
-        // replacement. Non-utf8 charsets are a known gap.
-        Ok((status, String::from_utf8_lossy(&decoded).into_owned()))
+        call_result(request.send_string(body))
     }
 }
 
-fn transport_text(e: &std::io::Error) -> String {
-    use std::io::ErrorKind::*;
-    match e.kind() {
-        TimedOut | WouldBlock => "The read operation timed out".to_string(),
-        ConnectionReset | BrokenPipe | ConnectionAborted => {
-            "Server disconnected without sending a response.".to_string()
-        }
-        _ => format!("{e}"),
+fn http_agent(timeout: f64) -> ureq::Agent {
+    let mut builder =
+        ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10));
+    if timeout > 0.0 && timeout.is_finite() {
+        builder = builder.timeout(Duration::from_secs_f64(timeout));
     }
+    builder.build()
 }
 
-fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
-}
-
-/// Some(body) once the terminal 0-chunk (and trailers) arrived.
-fn decode_chunked(data: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut pos = 0;
-    loop {
-        let line_end = find_subslice(&data[pos..], b"\r\n")? + pos;
-        let size_str = std::str::from_utf8(&data[pos..line_end]).ok()?;
-        let size = usize::from_str_radix(size_str.split(';').next()?.trim(), 16).ok()?;
-        pos = line_end + 2;
-        if size == 0 {
-            if data.len() >= pos + 2 && &data[pos..pos + 2] == b"\r\n" {
-                return Some(out);
+/// Normalise ureq results to (status, body) or a transport error text.
+fn call_result(
+    result: Result<ureq::Response, ureq::Error>,
+) -> Result<(u16, String), String> {
+    match result {
+        Ok(resp) => {
+            let status = resp.status();
+            match resp.into_string() {
+                Ok(body) => Ok((status, body)),
+                Err(e) => Err(e.to_string()),
             }
-            if find_subslice(&data[pos..], b"\r\n\r\n").is_some() {
-                return Some(out);
-            }
-            return None;
         }
-        if data.len() < pos + size + 2 {
-            return None;
+        Err(ureq::Error::Status(code, resp)) => {
+            Ok((code, resp.into_string().unwrap_or_default()))
         }
-        out.extend_from_slice(&data[pos..pos + size]);
-        pos += size + 2;
+        Err(ureq::Error::Transport(t)) => Err(t.to_string()),
     }
 }
 
-/// (Host header, connect host, port, path prefix). Err text mirrors
-/// httpx UnsupportedProtocol / missing-protocol TransportErrors.
-fn parse_base_url(base: &str) -> Result<(String, String, u16, String), String> {
-    let Some((scheme, rest)) = base.split_once("://") else {
-        return Err("Request URL is missing an 'http://' or 'https://' protocol.".to_string());
-    };
-    if scheme != "http" {
-        // https included: std has no TLS (see module doc).
-        return Err(format!(
-            "Request URL has an unsupported protocol '{scheme}://'."
-        ));
-    }
-    let (authority, prefix) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, ""),
-    };
-    let authority = authority.rsplit('@').next().unwrap_or(authority);
-    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
-        let Some((h, tail)) = stripped.split_once(']') else {
-            return Err("Invalid IPv6 URL".to_string());
-        };
-        let port = tail
-            .strip_prefix(':')
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(80);
-        (h.to_string(), port)
-    } else if let Some((h, p)) = authority.rsplit_once(':') {
-        match p.parse::<u16>() {
-            Ok(port) => (h.to_string(), port),
-            Err(_) => (authority.to_string(), 80),
-        }
-    } else {
-        (authority.to_string(), 80)
-    };
-    if host.is_empty() {
-        return Err("Request URL is missing an 'http://' or 'https://' protocol.".into());
-    }
-    Ok((authority.to_string(), host, port, prefix.to_string()))
-}
-
-impl Provider for OllamaProvider {
+impl Provider for OpenAiCompatProvider {
     fn name(&self) -> &str {
-        "ollama"
+        "openai"
     }
     fn max_source_chars(&self) -> usize {
-        3000
+        0
     }
 
     fn translate(
@@ -799,68 +611,83 @@ impl Provider for OllamaProvider {
         let payload = json!({
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0,
             "stream": false,
-            "keep_alive": -1,
-            "options": {
-                "temperature": 0,
-                "top_p": 1.0,
-                "repeat_penalty": 1.0,
-                "num_ctx": 2048,
-            },
         });
+        let body = json_dumps(&payload, &JsonOpts::utf8_separators_compact());
 
         let mut attempt: i64 = 0;
         loop {
             attempt += 1;
-            let (status, body) = match self.post_chat(&payload) {
+            let (status, response_body) = match self.send_post(&body) {
                 Ok(pair) => pair,
-                Err(exc) => {
+                Err(detail) => {
                     self.pause_or_raise(
                         attempt,
-                        format!("gagal menghubungi Ollama di {}: {exc}", self.base_url),
+                        format!(
+                            "gagal menghubungi provider di {}: {detail}",
+                            self.base_url
+                        ),
                     )?;
                     continue;
                 }
             };
+            if status == 401 || status == 403 {
+                return Err(ProviderError(format!(
+                    "API key ditolak (HTTP {status}): {}",
+                    short_body(&response_body)
+                )));
+            }
             if status == 404 {
                 return Err(ProviderError(format!(
-                    "model '{}' tidak ditemukan di Ollama; jalankan: ollama pull {}",
-                    self.model, self.model
+                    "model '{}' tidak ditemukan di provider (HTTP 404): {}",
+                    self.model,
+                    short_body(&response_body)
                 )));
             }
             if status == 429 || status >= 500 {
                 self.pause_or_raise(
                     attempt,
                     format!(
-                        "Ollama HTTP {status} setelah {attempt} percobaan: {}",
-                        short_body(&body)
+                        "provider HTTP {status} setelah {attempt} percobaan: {}",
+                        short_body(&response_body)
                     ),
                 )?;
                 continue;
             }
             if status >= 400 {
                 return Err(ProviderError(format!(
-                    "Ollama HTTP {status}: {}",
-                    short_body(&body)
+                    "provider HTTP {status}: {}",
+                    short_body(&response_body)
                 )));
             }
-            let content = json_loads_py(&body)
-                .and_then(|data| py_get(&data, "message").cloned())
+            let content = json_loads_py(&response_body)
+                .and_then(|data| py_get(&data, "choices").cloned())
+                .and_then(|choices| match choices {
+                    Value::Array(items) => items.into_iter().next().ok_or_else(|| {
+                        GtError::new("choices kosong")
+                    }),
+                    _ => Err(GtError::new("choices bukan array")),
+                })
+                .and_then(|choice| py_get(&choice, "message").cloned())
                 .and_then(|message| py_get(&message, "content").cloned());
             let content = match content {
                 Ok(content) => content,
                 Err(exc) => {
-                    self.pause_or_raise(attempt, format!("respons Ollama tidak valid: {exc}"))?;
+                    self.pause_or_raise(
+                        attempt,
+                        format!("respons provider tidak valid: {exc}"),
+                    )?;
                     continue;
                 }
             };
             let Some(text) = content.as_str() else {
-                self.pause_or_raise(attempt, "respons Ollama kosong".to_string())?;
+                self.pause_or_raise(attempt, "respons provider kosong".to_string())?;
                 continue;
             };
             let stripped = py_strip(text);
             if stripped.is_empty() {
-                self.pause_or_raise(attempt, "respons Ollama kosong".to_string())?;
+                self.pause_or_raise(attempt, "respons provider kosong".to_string())?;
                 continue;
             }
             return Ok(stripped.to_string());
@@ -868,24 +695,73 @@ impl Provider for OllamaProvider {
     }
 }
 
-/// gt.providers.make_provider. Python raises ValueError for unknown
-/// names; OllamaProvider construction can raise httpx.InvalidURL for
-/// malformed base_url (e.g. "::bad") — mirrored for observed cases.
+/// GET {base_url}/models. 404/405 means the server has no model list.
+/// Single attempt, no retry (discovery should fail fast).
+pub fn list_models(
+    base_url: &str,
+    api_key: Option<&str>,
+    timeout: f64,
+) -> Result<Vec<String>, ProviderError> {
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{base}/models");
+    let mut request = http_agent(timeout).get(&url).set("Connection", "close");
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        request = request.set("Authorization", &format!("Bearer {key}"));
+    }
+    let (status, body) = match call_result(request.call()) {
+        Ok(pair) => pair,
+        Err(detail) => {
+            return Err(ProviderError(format!(
+                "gagal menghubungi provider di {base}: {detail}"
+            )));
+        }
+    };
+    if status == 401 || status == 403 {
+        return Err(ProviderError(format!(
+            "API key ditolak (HTTP {status}): {}",
+            short_body(&body)
+        )));
+    }
+    if status == 404 || status == 405 {
+        return Ok(Vec::new());
+    }
+    if !(200..300).contains(&status) {
+        return Err(ProviderError(format!(
+            "provider HTTP {status}: {}",
+            short_body(&body)
+        )));
+    }
+    let data = json_loads_py(&body).map_err(|e| {
+        ProviderError(format!("respons provider tidak valid: {}", e.0))
+    })?;
+    let entries = data
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ProviderError("respons provider tidak valid: field 'data' tidak ada".to_string())
+        })?;
+    Ok(entries
+        .iter()
+        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+        .map(|id| id.to_string())
+        .collect())
+}
+
+/// Provider factory. Unknown names (including removed `ollama`) raise the
+/// same ValueError-style GtError text.
 pub fn make_provider(
     name: &str,
     model: &str,
     base_url: &str,
+    api_key: Option<&str>,
     timeout: f64,
 ) -> GtResult<Box<dyn Provider>> {
     match name {
         "fake" => Ok(Box::new(FakeProvider)),
-        "ollama" => {
-            if base_url.starts_with(':') {
-                return Err(GtError::new(
-                    "Relative URLs cannot have a path starting with ':'",
-                ));
-            }
-            Ok(Box::new(OllamaProvider::new(model, base_url, timeout)))
+        "openai" | "openai-compatible" | "openrouter" | "groq" => {
+            Ok(Box::new(OpenAiCompatProvider::new(
+                model, base_url, api_key, timeout,
+            )))
         }
         _ => Err(GtError::new(format!("provider tidak dikenal: {name}"))),
     }
@@ -894,6 +770,7 @@ pub fn make_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
 
     #[test]
@@ -912,16 +789,34 @@ mod tests {
 
     #[test]
     fn fake_and_factory() {
-        let p = make_provider("fake", "m", "http://x", 1.0).unwrap();
+        let p = make_provider("fake", "m", "http://x", None, 1.0).unwrap();
         assert_eq!(p.name(), "fake");
         assert_eq!(p.max_source_chars(), 0);
         assert_eq!(p.translate("hi", "en", "id", false).unwrap(), "[ID] hi");
         assert_eq!(
-            make_provider("nope", "m", "http://x", 1.0).err().unwrap().0,
+            make_provider("nope", "m", "http://x", None, 1.0)
+                .err()
+                .unwrap()
+                .0,
             "provider tidak dikenal: nope"
         );
-        let o = make_provider("ollama", "m", "http://127.0.0.1:11434///", 1.0).unwrap();
-        assert_eq!(o.max_source_chars(), 3000);
+        assert_eq!(
+            make_provider("ollama", "m", "http://x", None, 1.0)
+                .err()
+                .unwrap()
+                .0,
+            "provider tidak dikenal: ollama"
+        );
+        for name in ["openai", "openai-compatible", "openrouter", "groq"] {
+            let o = make_provider(name, "m", "http://127.0.0.1:11434/v1/", Some("k"), 1.0)
+                .unwrap();
+            assert_eq!(o.name(), "openai");
+            assert_eq!(o.max_source_chars(), 0);
+        }
+    }
+
+    fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
     }
 
     /// One-shot HTTP server returning canned responses in order.
@@ -968,58 +863,79 @@ mod tests {
     }
 
     #[test]
-    fn ollama_ok_and_request_shape() {
+    fn openai_ok_request_shape_and_auth() {
         let (url, handle) = serve(vec![(
             200,
-            "{\"message\":{\"content\":\"  halo  \"}}".into(),
+            "{\"choices\":[{\"message\":{\"content\":\"  halo  \"}}]}".into(),
         )]);
-        let p = OllamaProvider::with_options("translategemma:4b", &url, 5.0, 0, 0.0);
-        assert_eq!(
-            p.translate("Halo {0} é", "en", "id", false).unwrap(),
-            "halo"
-        );
+        let p = OpenAiCompatProvider::with_options("m1", &format!("{url}///"), Some("k"), 5.0, 0, 0.0);
+        assert_eq!(p.translate("Halo {0} é", "en", "id", false).unwrap(), "halo");
         let reqs = handle.join().unwrap();
-        assert!(reqs[0].starts_with("POST /api/chat HTTP/1.1\r\n"));
-        assert!(reqs[0].contains("\"stream\":false,\"keep_alive\":-1"));
-        assert!(reqs[0].contains("\"temperature\":0,\"top_p\":1.0"));
-        assert!(reqs[0].contains("Halo {0} é"));
+        let req = &reqs[0];
+        assert!(req.starts_with("POST /chat/completions HTTP/1.1\r\n"));
+        assert!(req.to_lowercase().contains("authorization: bearer k"));
+        assert!(req.to_lowercase().contains("content-type: application/json"));
+        assert!(req.contains("\"model\":\"m1\""));
+        assert!(req.contains("\"temperature\":0"));
+        assert!(req.contains("\"stream\":false"));
+        assert!(req.contains("Halo {0} é"));
     }
 
     #[test]
-    fn ollama_errors() {
+    fn openai_no_auth_without_key() {
+        let (url, handle) = serve(vec![(
+            200,
+            "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}".into(),
+        )]);
+        let p = OpenAiCompatProvider::with_options("m", &url, None, 5.0, 0, 0.0);
+        assert_eq!(p.translate("hi", "en", "id", false).unwrap(), "ok");
+        let reqs = handle.join().unwrap();
+        assert!(!reqs[0].to_lowercase().contains("authorization:"));
+    }
+
+    #[test]
+    fn openai_errors() {
         let cases: Vec<((u16, String), &str)> = vec![
             (
+                (401, "bad   key\n".into()),
+                "API key ditolak (HTTP 401): bad key",
+            ),
+            (
+                (403, "forbidden".into()),
+                "API key ditolak (HTTP 403): forbidden",
+            ),
+            (
                 (404, "{\"error\":\"x\"}".into()),
-                "model 'translategemma:4b' tidak ditemukan di Ollama; jalankan: ollama pull translategemma:4b",
+                "model 'm1' tidak ditemukan di provider (HTTP 404): {\"error\":\"x\"}",
             ),
             (
                 (400, "bad   request\n here".into()),
-                "Ollama HTTP 400: bad request here",
+                "provider HTTP 400: bad request here",
             ),
             (
                 (500, "oops".into()),
-                "Ollama HTTP 500 setelah 1 percobaan: oops",
+                "provider HTTP 500 setelah 1 percobaan: oops",
             ),
             (
                 (200, "not json".into()),
-                "respons Ollama tidak valid: Expecting value: line 1 column 1 (char 0)",
+                "respons provider tidak valid: Expecting value: line 1 column 1 (char 0)",
             ),
             (
-                (200, "{\"message\":{}}".into()),
-                "respons Ollama tidak valid: 'content'",
+                (200, "{\"choices\":[{\"message\":{}}]}".into()),
+                "respons provider tidak valid: 'content'",
             ),
             (
-                (200, "{\"message\":{\"content\":5}}".into()),
-                "respons Ollama kosong",
+                (200, "{\"choices\":[{\"message\":{\"content\":5}}]}".into()),
+                "respons provider kosong",
             ),
             (
                 (200, "[]".into()),
-                "respons Ollama tidak valid: list indices must be integers or slices, not str",
+                "respons provider tidak valid: 'choices'",
             ),
         ];
         for ((status, body), expected) in cases {
             let (url, handle) = serve(vec![(status, body)]);
-            let p = OllamaProvider::with_options("translategemma:4b", &url, 5.0, 0, 0.0);
+            let p = OpenAiCompatProvider::with_options("m1", &url, None, 5.0, 0, 0.0);
             assert_eq!(
                 p.translate("hi", "en", "id", false).unwrap_err().0,
                 expected
@@ -1029,14 +945,54 @@ mod tests {
     }
 
     #[test]
-    fn ollama_retry_then_ok() {
+    fn openai_retry_then_ok() {
         let (url, handle) = serve(vec![
             (500, "oops".into()),
-            (200, "{\"message\":{\"content\":\"ok\"}}".into()),
+            (200, "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}".into()),
         ]);
-        let p = OllamaProvider::with_options("m", &url, 5.0, 1, 0.0);
+        let p = OpenAiCompatProvider::with_options("m", &url, None, 5.0, 1, 0.0);
         assert_eq!(p.translate("hi", "en", "id", false).unwrap(), "ok");
         assert_eq!(handle.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn openai_connect_refused() {
+        let p = OpenAiCompatProvider::with_options("m", "http://127.0.0.1:9", None, 2.0, 0, 0.0);
+        let err = p.translate("hi", "en", "id", false).unwrap_err().0;
+        assert!(
+            err.starts_with("gagal menghubungi provider di http://127.0.0.1:9: "),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn list_models_ok() {
+        let (url, handle) = serve(vec![(
+            200,
+            "{\"data\":[{\"id\":\"a\"},{\"id\":\"b\"}]}".into(),
+        )]);
+        let models = list_models(&format!("{url}/"), Some("k"), 5.0).unwrap();
+        assert_eq!(models, vec!["a".to_string(), "b".to_string()]);
+        let reqs = handle.join().unwrap();
+        assert!(reqs[0].starts_with("GET /models HTTP/1.1\r\n"));
+        assert!(reqs[0].to_lowercase().contains("authorization: bearer k"));
+    }
+
+    #[test]
+    fn list_models_404_and_405_empty() {
+        for status in [404u16, 405] {
+            let (url, handle) = serve(vec![(status, "nope".into())]);
+            assert_eq!(list_models(&url, None, 5.0).unwrap(), Vec::<String>::new());
+            handle.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn list_models_401_error() {
+        let (url, handle) = serve(vec![(401, "bad key".into())]);
+        let err = list_models(&url, None, 5.0).unwrap_err();
+        assert_eq!(err.0, "API key ditolak (HTTP 401): bad key");
+        handle.join().unwrap();
     }
 
     #[test]
@@ -1075,19 +1031,5 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(json_loads_py(input).unwrap_err().0, expected, "{input}");
         }
-    }
-
-    #[test]
-    fn ollama_connect_refused() {
-        let p = OllamaProvider::with_options("m", "http://127.0.0.1:9", 2.0, 0, 0.0);
-        assert_eq!(
-            p.translate("hi", "en", "id", false).unwrap_err().0,
-            "gagal menghubungi Ollama di http://127.0.0.1:9: All connection attempts failed"
-        );
-        let p = OllamaProvider::with_options("m", "ftp://127.0.0.1:9", 2.0, 0, 0.0);
-        assert_eq!(
-            p.translate("hi", "en", "id", false).unwrap_err().0,
-            "gagal menghubungi Ollama di ftp://127.0.0.1:9: Request URL has an unsupported protocol 'ftp://'."
-        );
     }
 }

@@ -215,3 +215,45 @@ pub const BUILD_ARCHIVES: &str = r####"
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
 "####;
+
+pub const AI_PROVIDER: &str = r####"
+ Usage: gtrans ai-provider [OPTIONS]                                            
+                                                                                
+ Daftar model dari provider OpenAI-compatible.                                  
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --base-url       <str>    URL dasar API (mis. https://api.openai.com/v1). │
+│                             [required]                                       │
+│    --api-key-env    <str>    Nama env var berisi API key.                    │
+│                             [default: GTRANS_API_KEY]                        │
+│    --timeout        <float>  Batas waktu permintaan (detik), x>=10.0.        │
+│                             [default: 60.0]                                  │
+│    --json                   Cetak hasil sebagai JSON.                        │
+│    --help                   Show this message and exit.                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+"####;
+pub const AI_TRANSLATE: &str = r####"
+ Usage: gtrans ai-translate [OPTIONS] {request}                                 
+                                                                                
+ Terjemahkan item dari file request JSON lewat provider OpenAI-compatible.      
+                                                                                
+╭─ Arguments ──────────────────────────────────────────────────────────────────╮
+│ *    request      <file>  File JSON {"items":[{"uid","source"}]}.            │
+│                          [required]                                          │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --base-url       <str>    URL dasar API (mis. https://api.openai.com/v1). │
+│                             [required]                                       │
+│ *  --model          <str>    Nama model. [required]                          │
+│    --api-key-env    <str>    Nama env var berisi API key.                    │
+│                             [default: GTRANS_API_KEY]                        │
+│    --source-lang    <str>    Kode bahasa sumber. [default: en]               │
+│    --target-lang    <str>    Kode bahasa target. [default: id]               │
+│    --concurrency    <int>    Jumlah worker paralel, 1<=x<=16.                │
+│                             [default: 2]                                     │
+│    --timeout        <float>  Batas waktu permintaan (detik), x>=10.0.        │
+│                             [default: 240.0]                                 │
+│    --json                   Cetak hasil sebagai JSON.                        │
+│    --help                   Show this message and exit.                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+"####;
