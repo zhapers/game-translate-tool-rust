@@ -1,0 +1,36 @@
+# Rust
+/target/
+**/target/
+Cargo.lock.orig
+*.rs.bk
+*.pdb
+
+# Tauri / frontend
+node_modules/
+dist/
+src-tauri/gen/
+src-tauri/target/
+
+# Project data & local work
+work/
+gt-export-locks/
+.gtrans-tmp/
+*.gtapply
+*.gtapply-*/
+*.locres.bak
+
+# Release artifacts: distributed via GitHub Releases, not from the repo
+release/*
+!release/README.txt
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.vscode/
+.idea/
+*.user
+.DS_Store
+Thumbs.db
