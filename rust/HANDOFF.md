@@ -154,3 +154,19 @@ Cargo deps serde/serde_json/indexmap/sha2/regex/zip/flate2) and split
 the tangled piece into 5 non-overlapping module groups A–E (see MAP).
 `gt/review.py` is out of Rust scope (MCP-only consumers). Checkpoint
 report will replace this section's status when wave 1 stops.
+
+## Publish state (2026-12-30, after GUI checkpoint)
+
+Code published to private `zhapers/game-translate-tool-rust` main,
+commit 11e74b0 (72 files: rust/app, rust/gui, rust/skills, rust docs,
+AGENTS.md, README EN/ID, LICENSE, .gitignore, CONTRIBUTING).
+Staged tree verified before push: engine cargo test 94/94, GUI
+cargo check OK, icon.png.b64 decodes byte-identical to icon.png.
+BLOCKED: Muse GitHub App lacks workflows permission (403 on tree
+create including .github/workflows/windows-portable.yml; same push
+without it succeeded). Sul must add the workflow herself: copy
+rust/gui/packaging/windows-portable.yml to
+.github/workflows/windows-portable.yml and push. Then CI builds
+Windows portable zip on push to main / dispatch / v* tag (release
+with zip on tag). No Windows zip exists until that file lands and
+a run goes green; Sul then tests GT-Review.exe on her PC.
