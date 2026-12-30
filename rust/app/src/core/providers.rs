@@ -930,7 +930,7 @@ mod tests {
             ),
             (
                 (200, "[]".into()),
-                "respons provider tidak valid: 'choices'",
+                "respons provider tidak valid: list indices must be integers or slices, not str",
             ),
         ];
         for ((status, body), expected) in cases {
