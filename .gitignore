@@ -35,8 +35,9 @@ release/*
 .DS_Store
 Thumbs.db
 
-# Decoded at build time from icon.png.b64
+# Decoded/generated at build time from icon.png.b64
 rust/gui/src-tauri/icons/icon.png
+rust/gui/src-tauri/icons/icon.ico
 dist-portable/
 GT-Review/
 *.zip
