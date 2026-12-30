@@ -1,5 +1,7 @@
 //! Port of gt/sniff.py: bukti format dan sampel dari byte, tanpa akses file.
 
+use std::sync::OnceLock;
+
 use serde_json::Value;
 
 use super::adapters_base::{
@@ -78,9 +80,14 @@ pub fn detect(name: &str, head: &[u8], total_size: u64) -> Option<String> {
     if regex_search_msgid(&text, "msgid") && regex_search_msgid(&text, "msgstr") {
         return Some("po".into());
     }
-    // Untuk Lua nama dipakai sebagai penentu karena file .lua game mayoritas kode biasa; isi tetap harus bukti.
-    if name.to_lowercase().ends_with(".lua") && looks_like_lua_table(&text) {
-        return Some("lua".into());
+    // Untuk Lua nama dipakai sebagai penentu karena file .lua game mayoritas kode biasa;
+    // isi tetap harus bukti. Nama .lua selesai di sini: tidak boleh jatuh ke deteksi CSV.
+    if name.to_lowercase().ends_with(".lua") {
+        return if looks_like_lua_table(&text) {
+            Some("lua".into())
+        } else {
+            None
+        };
     }
     let lines: Vec<&str> = py_splitlines(&text).into_iter().take(5).collect();
     if lines.len() >= 3 {
@@ -114,67 +121,121 @@ pub fn detect(name: &str, head: &[u8], total_size: u64) -> Option<String> {
     None
 }
 
-/// `return {` atau `NAME(.NAME)* = {` di awal baris (boleh diawali spasi).
+/// Buang komentar Lua dari teks head: `--[[ ... ]]` / `--[==[ ... ]==]`
+/// (level sama) lalu `-- ...` sampai akhir baris. Isi komentar diganti spasi
+/// dan newline dipertahankan. `--` di dalam string literal bukan komentar.
+/// Head yang terpotong di tengah komentar tidak membuat gagal.
+fn strip_lua_comments(text: &str) -> String {
+    let src = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < src.len() {
+        let b = src[i];
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            out.push(b);
+            i += 1;
+            while i < src.len() {
+                let c = src[i];
+                out.push(c);
+                i += 1;
+                if c == b'\\' && i < src.len() {
+                    out.push(src[i]);
+                    i += 1;
+                    continue;
+                }
+                if c == quote || c == b'\n' || c == b'\r' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if b == b'[' {
+            let mut j = i + 1;
+            while j < src.len() && src[j] == b'=' {
+                j += 1;
+            }
+            if j < src.len() && src[j] == b'[' {
+                let level = j - i - 1;
+                let end = find_lua_long_close(src, j + 1, level);
+                out.extend_from_slice(&src[i..end]);
+                i = end;
+                continue;
+            }
+        }
+        if b == b'-' && src.get(i + 1) == Some(&b'-') {
+            let mut j = i + 2;
+            let mut level: Option<usize> = None;
+            if src.get(j) == Some(&b'[') {
+                let mut m = j + 1;
+                while m < src.len() && src[m] == b'=' {
+                    m += 1;
+                }
+                if m < src.len() && src[m] == b'[' {
+                    level = Some(m - j - 1);
+                    j = m + 1;
+                }
+            }
+            let end = match level {
+                Some(level) => find_lua_long_close(src, j, level),
+                None => {
+                    let mut k = j;
+                    while k < src.len() && src[k] != b'\n' && src[k] != b'\r' {
+                        k += 1;
+                    }
+                    k
+                }
+            };
+            for &c in &src[i..end] {
+                if c == b'\n' || c == b'\r' {
+                    out.push(c);
+                } else {
+                    out.push(b' ');
+                }
+            }
+            i = end;
+            continue;
+        }
+        out.push(b);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Posisi setelah penutup `]==]` (level sama); head terpotong -> akhir slice.
+fn find_lua_long_close(src: &[u8], from: usize, level: usize) -> usize {
+    let mut k = from;
+    while k < src.len() {
+        if src[k] == b']' {
+            let mut m = k + 1;
+            let mut eq = 0usize;
+            while m < src.len() && src[m] == b'=' && eq < level {
+                m += 1;
+                eq += 1;
+            }
+            if eq == level && src.get(m) == Some(&b']') {
+                return m + 1;
+            }
+        }
+        k += 1;
+    }
+    src.len()
+}
+
+fn lua_table_re() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?m)^[ \t]*(?:return\s*\{|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\s*=\s*\{)",
+        )
+        .unwrap()
+    })
+}
+
+/// `return {` atau `NAME(.NAME)* = {` di awal baris (boleh diawali spasi) setelah
+/// komentar Lua dibuang. `==` tidak dianggap `=`.
 fn looks_like_lua_table(text: &str) -> bool {
-    fn is_ident_start(c: char) -> bool {
-        c.is_ascii_alphabetic() || c == '_'
-    }
-    fn is_ident(c: char) -> bool {
-        c.is_ascii_alphanumeric() || c == '_'
-    }
-    for line in text.lines() {
-        let line = line.trim_start_matches(|c: char| c == ' ' || c == '\t');
-        let chars: Vec<char> = line.chars().collect();
-        let mut i = 0usize;
-        if let Some(rest) = line.strip_prefix("return") {
-            let ok_start = rest
-                .chars()
-                .next()
-                .map_or(true, |c| c.is_whitespace() || c == '{');
-            if ok_start {
-                i = 6;
-                while i < chars.len() && chars[i].is_whitespace() {
-                    i += 1;
-                }
-                if chars.get(i) == Some(&'{') {
-                    return true;
-                }
-                continue;
-            }
-        }
-        match chars.get(i) {
-            Some(&c) if is_ident_start(c) => i += 1,
-            _ => continue,
-        }
-        while i < chars.len() && is_ident(chars[i]) {
-            i += 1;
-        }
-        loop {
-            while i < chars.len() && chars[i].is_whitespace() {
-                i += 1;
-            }
-            if chars.get(i) == Some(&'.')
-                && chars.get(i + 1).copied().map_or(false, is_ident_start)
-            {
-                i += 2;
-                while i < chars.len() && is_ident(chars[i]) {
-                    i += 1;
-                }
-                continue;
-            }
-            break;
-        }
-        if i < chars.len() && chars[i] == '=' && chars.get(i + 1) != Some(&'=') {
-            i += 1;
-            while i < chars.len() && chars[i].is_whitespace() {
-                i += 1;
-            }
-            if chars.get(i) == Some(&'{') {
-                return true;
-            }
-        }
-    }
-    false
+    lua_table_re().is_match(&strip_lua_comments(text))
 }
 
 /// re.sub(r"\A\s*(?:(?:<\?.*?\?>|<!--.*?-->)\s*)*", "", text, flags=re.S)
@@ -731,6 +792,50 @@ mod tests {
         assert_eq!(
             detect("notes.txt", b"STRINGS = {\n  TITLE = \"Hello\",\n}\n", 33),
             None
+        );
+        // DST: komentar blok + komentar baris panjang, lalu `STRINGS =` dan `{` di baris berikut.
+        let dst = b"--[[\n  komentar -- dengan \"tanda kutip\n  -- [[ bukan penutup\n]]\n-- baris komentar\n-- lagi\nSTRINGS =\n{\n  TITLE = \"Pick your style.\",\n}\n";
+        assert_eq!(detect("strings.lua", dst, dst.len() as u64), Some("lua".into()));
+        let balatro = b"return\n{\n  descriptions = {}\n}\n";
+        assert_eq!(
+            detect("strings.lua", balatro, balatro.len() as u64),
+            Some("lua".into())
+        );
+        // Head terpotong di tengah komentar blok: tidak panic dan tetap `None`.
+        let cut = b"--[[ komentar belum ditutup\nSTRINGS = {\n";
+        assert_eq!(detect("strings.lua", cut, 9999), None);
+        // Head terpotong di tengah karakter UTF-8 multi-byte: tidak panic.
+        let mut utf8_cut: Vec<u8> = b"-- \xe2\x80".to_vec();
+        utf8_cut.extend_from_slice(b"--[==[ blok\n");
+        assert_eq!(detect("strings.lua", &utf8_cut, 9999), None);
+        // `--` di dalam string bukan komentar; `STRINGS` asli tetap terdeteksi.
+        let str_dash = b"local s = \"--[[ bukan komentar\"\nSTRINGS =\n{\n  A = \"x\",\n}\n";
+        assert_eq!(
+            detect("strings.lua", str_dash, str_dash.len() as u64),
+            Some("lua".into())
+        );
+        // Kutip di dalam komentar baris tidak boleh memulai mode string.
+        let comment_quote = b"-- komentar dengan \"kutip\nSTRINGS = {\n  A = \"x\",\n}\n";
+        assert_eq!(
+            detect("strings.lua", comment_quote, comment_quote.len() as u64),
+            Some("lua".into())
+        );
+        // `==` bukan `=`.
+        let eq = b"FLAG == {\n}\n";
+        assert_eq!(detect("strings.lua", eq, eq.len() as u64), None);
+        // Kode Lua biasa tidak boleh jatuh ke deteksi CSV.
+        let code = b"local a, b = 1, 2\nlocal c, d = 3, 4\nlocal e, f = 5, 6\n";
+        assert_eq!(detect("strings.lua", code, code.len() as u64), None);
+        assert_eq!(detect("notes.txt", code, code.len() as u64), Some("csv".into()));
+        // Nama non-.lua dengan konten tabel Lua bukan `lua`.
+        assert_eq!(
+            detect("notes.txt", balatro, balatro.len() as u64),
+            None
+        );
+        // `.lua` case-insensitive.
+        assert_eq!(
+            detect("STRINGS.LUA", balatro, balatro.len() as u64),
+            Some("lua".into())
         );
     }
 

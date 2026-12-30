@@ -403,6 +403,25 @@ impl Scanner<'_> {
         let mut samples: Vec<String> = Vec::new();
         let mut source_samples: Vec<String> = Vec::new();
         let mut reason = String::new();
+        // File .lua mayoritas kode biasa (mis. scripts.zip DST); cek head dulu
+        // sebelum menghitung budget sampel supaya file lain tidak kehabisan jatah.
+        if suffix_lower(rel) == ".lua" {
+            if let Ok(data) = read(DETECT_BYTES as u64) {
+                let head = &data[..data.len().min(DETECT_BYTES)];
+                if sniff::detect(rel, head, size.max(0) as u64).as_deref() != Some("lua") {
+                    self.skip(
+                        rel,
+                        size,
+                        "Bukti isi tidak cocok format adapter.",
+                        container,
+                        None,
+                        "unsupported_format",
+                        "excluded",
+                    );
+                    return;
+                }
+            }
+        }
         let budget: Option<&str> = if size > self.limits.max_sample_bytes {
             Some("max_sample_bytes")
         } else if self.report.sampled_units >= self.limits.max_sampled_units {
@@ -1146,6 +1165,62 @@ mod tests {
         assert_eq!(
             scan_game(&dir, &limits).unwrap_err().0,
             "batas biaya tidak boleh negatif"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_lua_candidates_do_not_burn_budget() {
+        let dir = temp_dir("lua");
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::create_dir_all(dir.join("strings")).unwrap();
+        std::fs::write(
+            dir.join("strings/strings.lua"),
+            "--[[\nkomentar\n]]\n-- baris\nSTRINGS =\n{\n  A = \"x\",\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("scripts/code.lua"),
+            "local a, b = 1, 2\nlocal c, d = 3, 4\nlocal e, f = 5, 6\n",
+        )
+        .unwrap();
+        let limits = ScanLimits {
+            max_sampled_units: 1,
+            ..ScanLimits::default()
+        };
+        let report = scan_game(&dir, &limits).unwrap();
+        let lua_candidates: Vec<&Value> = report
+            .candidates
+            .iter()
+            .filter(|c| c.get("adapter_id").and_then(Value::as_str) == Some("lua"))
+            .collect();
+        assert_eq!(lua_candidates.len(), 1);
+        assert_eq!(
+            lua_candidates[0].get("rel_path").and_then(Value::as_str),
+            Some("strings/strings.lua")
+        );
+        let code_skipped = report
+            .skipped
+            .iter()
+            .any(|s| s.get("rel_path").and_then(Value::as_str) == Some("scripts/code.lua"));
+        assert!(code_skipped);
+        assert!(
+            report
+                .skipped
+                .iter()
+                .any(|s| s.get("rel_path").and_then(Value::as_str) == Some("scripts/code.lua")
+                    && s.get("reason").and_then(Value::as_str)
+                        == Some("Bukti isi tidak cocok format adapter.")
+                    && s.get("reason_code").and_then(Value::as_str) == Some("unsupported_format"))
+        );
+        // Hanya strings.lua yang memakai budget; code.lua tidak dihitung.
+        assert_eq!(report.sampled_units, 1);
+        assert_eq!(
+            report.sampling_bytes,
+            lua_candidates[0]
+                .get("bytes")
+                .and_then(Value::as_i64)
+                .unwrap()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
