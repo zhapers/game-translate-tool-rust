@@ -1,0 +1,58 @@
+# Copy this file to .github/workflows/windows-portable.yml in the repo
+# root to activate CI (the Muse GitHub App cannot write workflow files).
+name: windows-portable
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore GUI icon (stored as base64 text in repo)
+        shell: pwsh
+        run: |
+          $b64 = Get-Content rust/gui/src-tauri/icons/icon.png.b64 -Raw
+          [IO.File]::WriteAllBytes("rust/gui/src-tauri/icons/icon.png", [Convert]::FromBase64String($b64))
+
+      - name: Build engine
+        working-directory: rust/app
+        run: cargo build --release --locked
+
+      - name: Build GUI
+        working-directory: rust/gui/src-tauri
+        run: cargo build --release --locked
+
+      - name: Assemble portable folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force GT-Review/gtrans-engine, GT-Review/work | Out-Null
+          Copy-Item rust/gui/src-tauri/target/release/gtrans-gui.exe GT-Review/GT-Review.exe
+          Copy-Item rust/app/target/release/gtrans.exe GT-Review/gtrans-engine/
+          Copy-Item rust/gui/README.md GT-Review/
+          New-Item -ItemType File -Force GT-Review/work/.keep | Out-Null
+          # repak.exe joins GT-Review/gtrans-engine/ in a later release.
+          Compress-Archive GT-Review GT-Review-windows-portable.zip
+          Get-ChildItem -Recurse GT-Review | Select-Object FullName, Length
+          Get-Item GT-Review-windows-portable.zip | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GT-Review-windows-portable
+          path: GT-Review-windows-portable.zip
+
+      - name: Create GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: GT-Review-windows-portable.zip
+          generate_release_notes: true
