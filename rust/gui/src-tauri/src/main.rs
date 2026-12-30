@@ -61,13 +61,13 @@ fn which(name: &Path) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-async fn run_engine(args: Vec<String>, cwd: Option<String>, timeout_secs: u64) -> Result<EngineResult, String> {
-    tauri::async_runtime::spawn_blocking(move || run_engine_blocking(args, cwd, timeout_secs))
+async fn run_engine(args: Vec<String>, cwd: Option<String>, timeout_secs: u64, api_key: Option<String>) -> Result<EngineResult, String> {
+    tauri::async_runtime::spawn_blocking(move || run_engine_blocking(args, cwd, timeout_secs, api_key))
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn run_engine_blocking(args: Vec<String>, cwd: Option<String>, timeout_secs: u64) -> Result<EngineResult, String> {
+fn run_engine_blocking(args: Vec<String>, cwd: Option<String>, timeout_secs: u64, api_key: Option<String>) -> Result<EngineResult, String> {
     let engine = engine_path().ok_or("gtrans engine not found (set GTRANS_ENGINE or put gtrans on PATH)")?;
     let mut cmd = Command::new(&engine);
     cmd.args(&args)
@@ -76,6 +76,9 @@ fn run_engine_blocking(args: Vec<String>, cwd: Option<String>, timeout_secs: u64
         .stderr(Stdio::piped());
     if let Some(d) = cwd.filter(|d| !d.is_empty()) {
         cmd.current_dir(d);
+    }
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        cmd.env("GTRANS_API_KEY", key);
     }
     #[cfg(windows)]
     {
@@ -243,6 +246,72 @@ fn startup_view_arg() -> Option<String> {
     std::env::args().skip(1).find(|a| !a.starts_with('-'))
 }
 
+/* ---------- DPAPI secret storage (API key at rest) ---------- */
+#[cfg(windows)]
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+#[cfg(windows)]
+fn from_hex(s: &str) -> Result<Vec<u8>, String> {
+    if s.len() % 2 != 0 || !s.is_ascii() { return Err("blob hex tidak valid".into()); }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| "blob hex tidak valid".to_string())).collect()
+}
+
+#[cfg(windows)]
+fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+    let mut input = data.to_vec();
+    let blob_in = CRYPT_INTEGER_BLOB { cbData: input.len() as u32, pbData: input.as_mut_ptr() };
+    let mut blob_out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    // CRYPTPROTECT_UI_FORBIDDEN = 0x1; no entropy, no prompt.
+    let ok = unsafe {
+        CryptProtectData(&blob_in, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0x1, &mut blob_out)
+    };
+    if ok == 0 { return Err("CryptProtectData gagal".into()); }
+    let out = if blob_out.cbData == 0 || blob_out.pbData.is_null() { Vec::new() }
+      else { unsafe { std::slice::from_raw_parts(blob_out.pbData, blob_out.cbData as usize).to_vec() } };
+    if !blob_out.pbData.is_null() { unsafe { LocalFree(blob_out.pbData as _); } }
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+    let mut input = data.to_vec();
+    let blob_in = CRYPT_INTEGER_BLOB { cbData: input.len() as u32, pbData: input.as_mut_ptr() };
+    let mut blob_out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let ok = unsafe {
+        CryptUnprotectData(&blob_in, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0x1, &mut blob_out)
+    };
+    if ok == 0 { return Err("CryptUnprotectData gagal".into()); }
+    let out = if blob_out.cbData == 0 || blob_out.pbData.is_null() { Vec::new() }
+      else { unsafe { std::slice::from_raw_parts(blob_out.pbData, blob_out.cbData as usize).to_vec() } };
+    if !blob_out.pbData.is_null() { unsafe { LocalFree(blob_out.pbData as _); } }
+    Ok(out)
+}
+
+#[tauri::command]
+fn secret_protect(text: String) -> Result<String, String> {
+    #[cfg(windows)]
+    { return dpapi_protect(text.as_bytes()).map(|b| to_hex(&b)); }
+    #[cfg(not(windows))]
+    { let _ = text; Err("DPAPI hanya tersedia di Windows".into()) }
+}
+
+#[tauri::command]
+fn secret_unprotect(blob_hex: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let bytes = from_hex(&blob_hex)?;
+        let plain = dpapi_unprotect(&bytes)?;
+        return String::from_utf8(plain).map_err(|_| "secret bukan UTF-8 valid".to_string());
+    }
+    #[cfg(not(windows))]
+    { let _ = blob_hex; Err("DPAPI hanya tersedia di Windows".into()) }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -261,7 +330,9 @@ fn main() {
             open_path,
             startup_view_arg,
             build_info,
-            portable_root
+            portable_root,
+            secret_protect,
+            secret_unprotect
         ])
         .run(tauri::generate_context!())
         .expect("error while running GT Review");

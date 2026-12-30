@@ -33,6 +33,7 @@ const state = {
   locale: localStorage.getItem("gt-locale") || "id", busy: false,
   shellStatus: {kind:"info", text:"Create a project, resume an existing view.json, or scan a game folder."},
   create: {source:"", workspace:"", unpack:true},
+  provider: {base_url:"", model:"", api_key:""}, translate: null,
 };
 document.documentElement.dataset.theme = state.theme;
 
@@ -40,9 +41,9 @@ document.documentElement.dataset.theme = state.theme;
 async function readText(p){ return invoke("read_text", {path:p}); }
 async function writeAtomic(p, c){ return invoke("write_text_atomic", {path:p, content:c}); }
 async function exists(p){ return inTauri ? invoke("path_exists", {path:p}) : false; }
-async function runEngine(args, cwd, timeoutSecs){
+async function runEngine(args, cwd, timeoutSecs, apiKey = null){
   if (!inTauri) throw new Error("Engine needs the Tauri app (browser demo mode).");
-  return invoke("run_engine", {args, cwd: cwd || null, timeoutSecs});
+  return invoke("run_engine", {args, cwd: cwd || null, timeoutSecs, apiKey: apiKey || null});
 }
 async function pickFile(filters){
   if (!inTauri) return null;
@@ -85,7 +86,8 @@ function parseView(text, viewPath){
   if (!doc || typeof doc !== "object" || doc.schema !== 2) throw new Error("view.json schema must be 2.");
   const rows = (doc.units || []).map((u, i) => ({
     idx: i + 1, uid: u.uid ?? "", source: u.source ?? "", target: u.target ?? "",
-    status: (u.status || "new").trim() || "new", flags: u.flags || [], dirty: false,
+    status: (u.status || "new").trim() || "new", flags: u.flags || [], dirty: false, fuzzyPending: false,
+    aiDraft: null, aiViolations: [], aiApproved: false,
   }));
   // Old view.json on Windows may carry "/D:/...", verbatim "//?/D:/...",
   // or "///"+"?/D:/..." (pre-fix engine + canonicalize verbatim workspace,
@@ -151,6 +153,7 @@ async function openView(viewPath, focus = true){
   const dup = state.tabs.findIndex((t) => (tab.po && t.po === tab.po));
   if (dup >= 0){ state.active = dup; render(); return state.tabs[dup]; }
   await restorePending(tab);
+  await loadAiDrafts(tab);
   applyFilter(tab);
   tab.status = tab.pendingInvalid
     ? {kind:"failed", text:"Pending edits need manual review before editing. Use Reload latest PO to back them up."}
@@ -171,7 +174,7 @@ async function restorePending(tab){
   try{
     if (await exists(journalPath)){
       const j = JSON.parse(await readText(journalPath));
-      const remaining = (j.Remaining || []).map((e) => ({uid:e.uid, target:e.target}));
+      const remaining = (j.Remaining || []).map((e) => ({uid:e.uid, target:e.target, ...(e.fuzzy ? {fuzzy:true} : {})}));
       const uids = new Set(remaining.map((e) => e.uid));
       if (!remaining.length || uids.size !== remaining.length || (j.Completed + remaining.length !== j.Total && j.Total)){
         tab.pendingInvalid = true; return;
@@ -185,7 +188,7 @@ async function restorePending(tab){
         const batch = JSON.parse(await readText(joinPath(editsDir, names[0])));
         if (batch.schema === "gtrans.edits/1" && Array.isArray(batch.edits)){
           tab.pending = {baseHash:(batch.base_po_sha256 || "").toLowerCase(),
-            remaining: batch.edits.map((e) => ({uid:e.uid, target:e.target})),
+            remaining: batch.edits.map((e) => ({uid:e.uid, target:e.target, ...(e.fuzzy ? {fuzzy:true} : {})})),
             activePath: joinPath(editsDir, names[0]), completed:0, total:batch.edits.length};
         }
       } else if (names.length > 1){ tab.pendingInvalid = true; return; }
@@ -195,7 +198,7 @@ async function restorePending(tab){
     const byUid = new Map(tab.rows.map((r) => [r.uid, r]));
     for (const e of tab.pending.remaining){
       const row = byUid.get(e.uid);
-      if (row){ row.target = e.target; row.dirty = true; }
+      if (row){ row.target = e.target; row.dirty = true; row.fuzzyPending = !!e.fuzzy; }
     }
   }
 }
@@ -203,7 +206,7 @@ async function restorePending(tab){
 /* ---------- save: journal + chunked delta + apply-edits ---------- */
 async function saveTab(tab, advance){
   const edits = tab.pending ? tab.pending.remaining
-    : dirtyRows(tab).map((r) => ({uid:r.uid, target:r.target}));
+    : dirtyRows(tab).map((r) => ({uid:r.uid, target:r.target, ...(r.fuzzyPending ? {fuzzy:true} : {})}));
   if (!edits.length){ setStatus("info", "Nothing to save."); return; }
   if (!tab.po || !tab.hash){ setStatus("failed", "Read-only view: no PO snapshot hash."); return; }
   state.busy = true; render();
@@ -489,12 +492,19 @@ function render(){
     $("#btn-retry").classList.toggle("hidden", !tab.pending);
     $("#btn-retry").disabled = state.busy;
     $("#btn-export").disabled = state.busy || !!dirty || !!tab.pending || !tab.po;
+    const trBtn = $("#btn-translate");
+    trBtn.classList.remove("hidden");
+    trBtn.disabled = state.busy || !tab.po || !tab.hash;
     if (document.activeElement !== $("#search")) $("#search").value = tab.search;
     const cats = categories(tab);
     const sel = $("#section-select");
     sel.classList.toggle("hidden", cats.length <= 2);
     sel.innerHTML = cats.map((x) => `<option ${x.name === tab.category ? "selected" : ""}>${esc(x.name)}</option>`).join("");
-  } else $("#section-select").classList.add("hidden");
+  } else {
+    $("#section-select").classList.add("hidden");
+    $("#btn-translate").classList.add("hidden");
+    $("#btn-translate").disabled = true;
+  }
   $("#tabstrip").innerHTML = state.tabs.map((t, i) =>
     `<div class="tab ${i === state.active ? "on" : ""}" data-tab="${i}" title="${esc(t.viewPath)}">
        ${dirtyRows(t).length ? '<span class="dot">•</span>' : ""}<span class="ellipsis">${esc(tabTitle(t))}</span>
@@ -559,6 +569,7 @@ function workbenchHtml(tab){
     </select>
     <span>Project target: <strong>${esc(tab.locale)}</strong></span>
     <span class="prog">${fmt(c.translated + c.fuzzy)} of ${fmt(c.total)} · ${pct1(c.translated + c.fuzzy, c.total)}</span>
+    ${tab.rows.filter((r) => r.aiDraft != null).length ? `<span class="muted">${tab.rows.filter((r) => r.aiDraft != null).length} draft AI</span>` : ""}
     <span class="spacer"></span>
     <button id="btn-drawer" class="ghost">${tab.drawer ? "Hide project" : "Project / agent"}</button>
   </div>
@@ -597,6 +608,9 @@ function editorHtml(tab, row){
   const locked = editLocked(tab, row);
   const tokens = tokensOf(row.source);
   const preview = row.target.replace(/<[^>]+>/g, "");
+  const hasDraft = row.aiDraft != null;
+  const draftViolations = (row.aiViolations || []).map((v) =>
+    `<div class="ai-warn">${esc(v.code || "violation")}: ${esc(v.detail || "")}</div>`).join("");
   return `
     <div style="display:flex;gap:10px;align-items:baseline">
       <strong>Translation studio</strong><span class="uid">${esc(row.uid)}</span>
@@ -605,6 +619,16 @@ function editorHtml(tab, row){
     </div>
     <label>Source</label>
     <div class="srcbox">${esc(row.source) || '<span class="muted">(empty)</span>'}</div>
+    ${hasDraft ? `<div class="ai-review">
+      <label>Draft AI (belum disimpan)</label>
+      <textarea id="ai-draft" placeholder="Draft AI">${esc(row.aiDraft)}</textarea>
+      ${draftViolations}
+      <div class="actions">
+        <label class="check"><input type="checkbox" id="ai-approve" ${row.aiApproved ? "checked" : ""}> Setujui kalimat ini</label>
+        <span class="spacer"></span>
+        <button id="ai-reject">Tolak draft</button>
+      </div>
+    </div>` : ""}
     <label for="target">Translation ${locked ? "(locked)" : "(draft until saved)"}</label>
     <textarea id="target" ${locked ? "disabled" : ""} placeholder="Not translated">${esc(row.target)}</textarea>
     ${tokens.length ? `<div class="tokens">${tokens.map((t, i) =>
@@ -618,6 +642,9 @@ function editorHtml(tab, row){
     </div>`;
 }
 const ROW_H = 66;
+function aiWarnTitle(violations){
+  return (violations || []).map((v) => `${v.code || "violation"}: ${v.detail || ""}`).join("; ");
+}
 function renderQueue(tab){
   const q = $("#queue"), inner = $("#queue-inner");
   if (!q || !inner) return;
@@ -625,15 +652,22 @@ function renderQueue(tab){
   inner.style.height = rows.length * ROW_H + "px";
   const start = Math.max(0, Math.floor(q.scrollTop / ROW_H) - 4);
   const end = Math.min(rows.length, start + Math.ceil(q.clientHeight / ROW_H) + 8);
-  inner.innerHTML = rows.slice(start, end).map((r, i) => `
+  inner.innerHTML = rows.slice(start, end).map((r, i) => {
+    const hasDraft = r.aiDraft != null;
+    const viol = r.aiViolations || [];
+    return `
     <div class="row-card ${r.uid === tab.selectedUid ? "sel" : ""}" data-uid="${esc(r.uid)}"
          style="top:${(start + i) * ROW_H}px;height:${ROW_H}px">
       <div class="meta"><span class="uid">${r.idx}. ${esc(r.uid)}</span>
         ${r.dirty ? '<span class="unsaved">Unsaved</span>' : ""}
-        <span class="st ${STATUS_LABEL[r.status] ? r.status : "other"}">${esc(STATUS_LABEL[r.status] || r.status)}</span></div>
+        <span class="st ${STATUS_LABEL[r.status] ? r.status : "other"}">${esc(STATUS_LABEL[r.status] || r.status)}</span>
+        ${hasDraft ? `<span class="ai-tag">DRAFT AI</span>` : ""}
+        ${hasDraft && viol.length ? `<span class="ai-warn" title="${esc(aiWarnTitle(viol))}">token?</span>` : ""}
+        ${hasDraft ? `<input type="checkbox" class="ai-check" data-uid="${esc(r.uid)}" ${r.aiApproved ? "checked" : ""} aria-label="Setujui draft AI" title="Setujui draft AI">` : ""}</div>
       <div class="src">${esc(r.source)}</div>
-      <div class="tgt">${esc(r.target) || "—"}</div>
-    </div>`).join("");
+      <div class="tgt">${hasDraft ? esc(r.aiDraft) : (esc(r.target) || "—")}</div>
+    </div>`;
+  }).join("");
 }
 function bindWorkbench(tab){
   const q = $("#queue");
@@ -643,8 +677,15 @@ function bindWorkbench(tab){
   renderQueue(tab);
   q.onscroll = () => renderQueue(tab);
   q.onclick = (e) => {
+    if (e.target.closest(".ai-check")) return;
     const card = e.target.closest(".row-card"); if (!card) return;
     tab.selectedUid = card.dataset.uid; render();
+  };
+  q.onchange = (e) => {
+    const cb = e.target.closest(".ai-check"); if (!cb) return;
+    e.stopPropagation();
+    if (cb.checked) approveAiRow(tab, cb.dataset.uid);
+    else renderQueue(tab);
   };
   q.onkeydown = (e) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -690,6 +731,16 @@ function bindEditor(tab){
   if (copy) copy.onclick = () => { row.target = row.source; row.dirty = true; render(); };
   const next = $("#btn-save-next");
   if (next) next.onclick = () => saveTab(tab, true);
+  const aiDraft = $("#ai-draft");
+  if (aiDraft) aiDraft.oninput = () => { row.aiDraft = aiDraft.value; };
+  const aiApprove = $("#ai-approve");
+  if (aiApprove) aiApprove.onchange = () => {
+    if (!aiApprove.checked) return;
+    if (aiDraft) row.aiDraft = aiDraft.value;
+    approveAiRow(tab, row.uid);
+  };
+  const aiReject = $("#ai-reject");
+  if (aiReject) aiReject.onclick = () => rejectAiRow(tab, row.uid);
 }
 function insertToken(tab, token){
   const row = selectedRow(tab), target = $("#target");
@@ -701,6 +752,245 @@ function insertToken(tab, token){
   target.dispatchEvent(new Event("input"));
 }
 
+/* ---------- AI provider + translate ---------- */
+function providerPath(){ return joinPath(state.root, "ai-provider.json"); }
+async function loadProvider(){
+  state.provider = {base_url:"", model:"", api_key:""};
+  try{
+    if (!state.root || !inTauri || !(await exists(providerPath()))) return;
+    const cfg = JSON.parse(await readText(providerPath()));
+    let key = "";
+    if (cfg.api_key_enc){ try{ key = await invoke("secret_unprotect", {blobHex: cfg.api_key_enc}); }catch(_){ key = ""; } }
+    else key = cfg.api_key_plain || "";
+    state.provider = {base_url: cfg.base_url || "", model: cfg.model || "", api_key: key || ""};
+  }catch(_){ state.provider = {base_url:"", model:"", api_key:""}; }
+}
+async function saveProviderCfg(){
+  const p = state.provider;
+  let cfg = {base_url: p.base_url, model: p.model};
+  let note = "";
+  if (p.api_key){
+    try{
+      cfg.api_key_enc = await invoke("secret_protect", {text: p.api_key});
+    }catch(_){
+      cfg.api_key_plain = p.api_key;
+      note = "API key tersimpan plaintext karena DPAPI tidak tersedia.";
+    }
+  }
+  await writeAtomic(providerPath(), JSON.stringify(cfg, null, 2) + "\n");
+  return note;
+}
+function showSettings(){
+  const p = state.provider;
+  showOverlay(`<div class="card">
+    <h2>AI Provider</h2>
+    <div class="field"><label for="ai-base-url">Base URL</label>
+      <input id="ai-base-url" value="${esc(p.base_url)}" placeholder="https://api.openai.com/v1 atau http://localhost:11434/v1"></div>
+    <div class="field"><label for="ai-api-key">API key</label>
+      <div class="row ai-key-row"><input id="ai-api-key" type="password" autocomplete="off" value="${esc(p.api_key)}">
+      <button id="ai-key-toggle" type="button" class="mini">Show</button></div></div>
+    <div class="field"><label for="ai-model">Model</label>
+      <div class="row"><select id="ai-model" aria-label="Model from server"></select>
+      <input id="ai-model-manual" value="${esc(p.model)}" placeholder="atau ketik nama model"></div></div>
+    <div class="actions"><button id="ai-test">Test connection</button><span id="ai-status" class="muted small" role="status"></span></div>
+    <p class="muted small">API key disimpan di ai-provider.json di samping exe. Jangan bagikan file itu.</p>
+    <div class="actions"><button id="ai-save" class="primary">Save</button><button id="ai-cancel">Cancel</button></div>
+  </div>`);
+  const status = $("#ai-status");
+  const setAiStatus = (text, failed) => { status.textContent = text; status.className = "small " + (failed ? "st-fail" : "muted"); };
+  $("#ai-key-toggle").onclick = () => {
+    const inp = $("#ai-api-key");
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    $("#ai-key-toggle").textContent = show ? "Hide" : "Show";
+  };
+  $("#ai-model").onchange = () => { if ($("#ai-model").value) $("#ai-model-manual").value = $("#ai-model").value; };
+  $("#ai-cancel").onclick = hideOverlay;
+  $("#ai-test").onclick = async () => {
+    const base = $("#ai-base-url").value.trim();
+    const key = $("#ai-api-key").value;
+    if (!base){ setAiStatus("Isi Base URL dulu.", true); return; }
+    setAiStatus("Menguji koneksi...", false);
+    $("#ai-test").disabled = true;
+    try{
+      const res = await runEngine(["ai-provider", "--base-url", base, "--json"], null, 120, key);
+      let out = null;
+      try{ out = JSON.parse(res.stdout); }catch(_){}
+      if (!out){ setAiStatus((res.stderr || res.stdout || "ai-provider gagal").slice(0, 300), true); return; }
+      if (out.state !== "ready"){ setAiStatus(out.error || (out.errors || [])[0] || "ai-provider gagal", true); return; }
+      const models = Array.isArray(out.models) ? out.models : [];
+      const sel = $("#ai-model");
+      sel.innerHTML = models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+      const cur = $("#ai-model-manual").value.trim();
+      if (models.includes(cur)) sel.value = cur;
+      if (!models.length) setAiStatus("Tersambung, tapi server tidak mendukung daftar model — ketik nama model manual.", false);
+      else setAiStatus(`Tersambung. ${models.length} model tersedia.`, false);
+    }catch(e){ setAiStatus(String(e.message || e), true); }
+    finally{ $("#ai-test").disabled = false; }
+  };
+  $("#ai-save").onclick = async () => {
+    const base = $("#ai-base-url").value.trim();
+    const key = $("#ai-api-key").value;
+    const model = $("#ai-model-manual").value.trim() || $("#ai-model").value;
+    state.provider = {base_url: base, model, api_key: key};
+    try{
+      const note = await saveProviderCfg();
+      setStatus(note ? "info" : "success", note ? "AI provider tersimpan. " + note : "AI provider tersimpan.");
+    }catch(e){ setAiStatus(String(e.message || e), true); return; }
+    hideOverlay(); render();
+  };
+}
+function translateTargets(tab){
+  return (tab.filtered || []).filter((r) =>
+    !!r && r.status !== "no-translate" && !!String(r.source || "").trim() &&
+    !String(r.target || "").trim() && r.aiDraft == null);
+}
+function aiDraftsPath(){ return joinPath(state.root, "work", "ai-drafts.json"); }
+async function readAiDrafts(){
+  try{ return JSON.parse(await readText(aiDraftsPath())) || {}; }catch(_){ return {}; }
+}
+async function saveAiDrafts(tab){
+  if (!inTauri || !state.root) return;
+  try{
+    const all = await readAiDrafts();
+    const map = {};
+    for (const r of tab.rows){
+      if (r.aiDraft != null) map[r.uid] = {target: r.aiDraft, violations: (r.aiViolations || []).map((v) => ({code: v.code || "", detail: v.detail || ""}))};
+    }
+    if (Object.keys(map).length) all[tab.viewPath] = map;
+    else delete all[tab.viewPath];
+    await invoke("make_dir", {path: joinPath(state.root, "work")}).catch(() => {});
+    await writeAtomic(aiDraftsPath(), JSON.stringify(all, null, 2) + "\n");
+  }catch(_){}
+}
+async function loadAiDrafts(tab){
+  if (!inTauri || !state.root) return;
+  try{
+    const all = await readAiDrafts();
+    const map = all && all[tab.viewPath];
+    if (!map || typeof map !== "object") return;
+    for (const r of tab.rows){
+      if (String(r.target || "").trim() || r.status === "no-translate" || !String(r.source || "").trim()) continue;
+      const d = map[r.uid];
+      if (d && typeof d.target === "string" && d.target.trim()){
+        r.aiDraft = d.target;
+        r.aiViolations = (Array.isArray(d.violations) ? d.violations : [])
+          .filter((v) => v && typeof v === "object")
+          .map((v) => ({code: v.code || "", detail: v.detail || ""}));
+      }
+    }
+  }catch(_){}
+}
+function approveAiRow(tab, uid){
+  const row = tab.rows.find((r) => r.uid === uid);
+  if (!row || row.aiDraft == null) return;
+  row.target = row.aiDraft; row.dirty = true;
+  row.fuzzyPending = (row.aiViolations || []).length > 0;
+  row.aiApproved = true; row.aiDraft = null; row.aiViolations = [];
+  saveAiDrafts(tab);
+  render();
+  const dirty = dirtyRows(tab).length;
+  setStatus("info", `${dirty} kalimat siap disimpan. Klik Save untuk menerapkan.`);
+}
+function rejectAiRow(tab, uid){
+  const row = tab.rows.find((r) => r.uid === uid);
+  if (!row) return;
+  row.aiDraft = null; row.aiViolations = []; row.aiApproved = false;
+  saveAiDrafts(tab);
+  render();
+}
+function startAiTranslate(tab){
+  if (!tab) return;
+  const p = state.provider;
+  if (!p.base_url || !p.model){ showSettings(); return; }
+  if (state.busy) return;
+  const targets = translateTargets(tab);
+  if (!targets.length){ setStatus("info", "Tidak ada baris pending di tampilan ini."); return; }
+  if (!tab.po || !tab.hash){ setStatus("failed", "Read-only view: no PO snapshot hash."); return; }
+  const total = targets.length;
+  const catLabel = tab.category && tab.category !== "All" ? tab.category : "semua kategori";
+  let done = 0, warnCount = 0, stopped = false, failed = false;
+  state.translate = {stop:false, done:0, total};
+  showOverlay(`<div class="card"><h2>Menyiapkan draft...</h2>
+    <p class="muted small">${fmt(total)} baris · ${esc(catLabel)} · model ${esc(p.model)}</p>
+    <div id="tr-progress" class="num">0 / ${total}</div>
+    <div class="tbar"><div id="tr-fill"></div></div>
+    <div id="tr-note" class="muted small">Draft belum disimpan ke PO. Review per kalimat setelah selesai.</div>
+    <div class="actions"><button id="tr-stop">Stop</button></div></div>`);
+  const drawProgress = () => {
+    const pr = $("#tr-progress"), fill = $("#tr-fill"), note = $("#tr-note");
+    if (pr) pr.textContent = `${done} / ${total}`;
+    if (fill) fill.style.width = total ? (100 * done / total) + "%" : "0";
+    if (note) note.textContent = warnCount
+      ? `${warnCount} draft punya token bermasalah (token?). Draft belum disimpan ke PO.`
+      : "Draft belum disimpan ke PO. Review per kalimat setelah selesai.";
+  };
+  $("#tr-stop").onclick = () => { if (state.translate) state.translate.stop = true; };
+  state.busy = true; render();
+  (async () => {
+    try{
+      const workDir = joinPath(state.root, "work");
+      await invoke("make_dir", {path: workDir}).catch(() => {});
+      const uids = targets.map((r) => r.uid);
+      for (let i = 0; i < uids.length; i += 10){
+        const chunkUids = uids.slice(i, i + 10);
+        const items = chunkUids.map((uid) => tab.rows.find((r) => r.uid === uid))
+          .filter((r) => r && r.status !== "no-translate" && String(r.source || "").trim())
+          .map((r) => ({uid: r.uid, source: r.source}));
+        if (!items.length) continue;
+        const reqPath = joinPath(workDir, "ai-req-" + guid() + ".json");
+        await writeAtomic(reqPath, JSON.stringify({items}));
+        let out = null;
+        try{
+          const res = await runEngine(["ai-translate", reqPath, "--base-url", p.base_url, "--model", p.model,
+            "--api-key-env", "GTRANS_API_KEY", "--source-lang", "en", "--target-lang", tab.locale, "--json"],
+            dirOf(tab.po), 900, p.api_key);
+          try{ out = JSON.parse(res.stdout); }catch(_){ out = null; }
+          if (!out){
+            failed = true;
+            setStatus("failed", (res.stderr || res.stdout || "ai-translate gagal").slice(0, 300));
+          }
+        }catch(e){ failed = true; setStatus("failed", String(e.message || e)); }
+        finally{ await invoke("remove_file", {path: reqPath}).catch(() => {}); }
+        if (failed) break;
+        if (out.state !== "ready"){
+          failed = true;
+          setStatus("failed", (out.errors || [])[0] || out.error || "ai-translate gagal");
+          break;
+        }
+        for (const r of (out.results || [])){
+          const row = tab.rows.find((x) => x.uid === r.uid);
+          if (!row) continue;
+          const target = typeof r.target === "string" ? r.target : "";
+          if (!target.trim()) continue;
+          const viol = (r.violations || []).filter((v) => v && v.severity === "error")
+            .map((v) => ({code: v.code || "", detail: v.detail || ""}));
+          row.aiDraft = target;
+          row.aiViolations = viol;
+          row.aiApproved = false;
+          if (viol.length) warnCount++;
+          done++;
+        }
+        if (state.translate) state.translate.done = done;
+        drawProgress();
+        await saveAiDrafts(tab);
+        if (state.translate && state.translate.stop){ stopped = true; break; }
+      }
+    }catch(e){ failed = true; setStatus("failed", String(e.message || e)); }
+    finally{
+      state.translate = null;
+      state.busy = false;
+      hideOverlay();
+      render();
+      if (!failed){
+        const msg = `AI translate: ${done} draft siap direview (${warnCount} token perlu dicek). Belum disimpan - centang yang setuju lalu Save.`;
+        if (stopped) setStatus("info", "Dihentikan. " + msg);
+        else setStatus("success", msg);
+      }
+    }
+  })();
+}
+
 /* ---------- palette / shortcuts / chrome ---------- */
 const COMMANDS = [
   ["Create project", () => { state.active = -1; state.tabs = state.tabs; render(); $("#src")?.focus(); }],
@@ -709,6 +999,8 @@ const COMMANDS = [
   ["Save", () => { const t = state.tabs[state.active]; if (t) saveTab(t, false); }],
   ["Retry save", () => { const t = state.tabs[state.active]; if (t?.pending) saveTab(t, false); }],
   ["Export game files", () => { const t = state.tabs[state.active]; if (t) exportGameFiles(t); }],
+  ["AI Provider settings", showSettings],
+  ["Translate with AI...", () => { const t = state.tabs[state.active]; if (!t) return; if (!state.provider.base_url || !state.provider.model) showSettings(); else startAiTranslate(t); }],
   ["Search", () => { $("#search").focus(); $("#search").select(); }],
   ["Toggle theme", toggleTheme],
 ];
@@ -780,6 +1072,8 @@ $("#btn-theme").onclick = toggleTheme;
 $("#btn-save").onclick = () => { const t = state.tabs[state.active]; if (t) saveTab(t, false); };
 $("#btn-retry").onclick = () => { const t = state.tabs[state.active]; if (t) saveTab(t, false); };
 $("#btn-export").onclick = () => { const t = state.tabs[state.active]; if (t) exportGameFiles(t); };
+$("#btn-translate").onclick = () => { const t = state.tabs[state.active]; if (!t) return; if (!state.provider.base_url || !state.provider.model) showSettings(); else startAiTranslate(t); };
+$("#btn-settings").onclick = showSettings;
 let searchTimer = null;
 $("#search").addEventListener("input", (e) => {
   const tab = state.tabs[state.active]; if (!tab) return;
@@ -857,6 +1151,7 @@ function loadDemo(){
   invoke("build_info").then((v) => { $("#build-info").textContent = v; }).catch(() => {});
   try{
     state.root = await invoke("portable_root");
+    await loadProvider();
     await invoke("make_dir", {path: joinPath(state.root, "work")}).catch(() => {});
     const localeFile = joinPath(state.root, "target-locale.txt");
     if (await exists(localeFile)){

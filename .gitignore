@@ -27,6 +27,7 @@ release/*
 .env
 .env.*
 !.env.example
+ai-provider.json
 
 # Editors / OS
 .vscode/
