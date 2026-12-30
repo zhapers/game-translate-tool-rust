@@ -198,9 +198,10 @@ pub(crate) fn zip_open(path: &Path) -> GtResult<zip::ZipArchive<std::fs::File>> 
 pub(crate) fn zip_entries(
     archive: &mut zip::ZipArchive<std::fs::File>,
 ) -> GtResult<Vec<ZipEntryMeta>> {
-    const MAX_ENTRIES: usize = 4096;
+    // scripts.zip DST (data\databundles) punya 4133 entri.
+    const MAX_ENTRIES: usize = 16384;
     const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
-    const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
     if archive.len() > MAX_ENTRIES {
         return Err(GtError::new("jumlah entri ZIP melewati batas"));
     }
@@ -1238,5 +1239,37 @@ mod tests {
         assert_eq!(cleaned.len(), 2);
         assert_eq!(cleaned[0], "Hello world");
         assert_eq!(cleaned[1].chars().count(), 200);
+    }
+
+    fn write_zip(path: &Path, entries: usize) {
+        use std::io::Write;
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for i in 0..entries {
+            zip.start_file(format!("f{i}.txt"), opts).unwrap();
+            zip.write_all(b"x").unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn zip_entries_accepts_5000_and_rejects_over_limit() {
+        let dir = temp_dir("zip-limit");
+        let ok_path = dir.join("ok.zip");
+        write_zip(&ok_path, 5000);
+        let mut archive = zip_open(&ok_path).unwrap();
+        let entries = zip_entries(&mut archive).unwrap();
+        assert_eq!(entries.len(), 5000);
+
+        let big_path = dir.join("big.zip");
+        write_zip(&big_path, 16385);
+        let mut archive = zip_open(&big_path).unwrap();
+        assert_eq!(
+            zip_entries(&mut archive).unwrap_err().0,
+            "jumlah entri ZIP melewati batas"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
