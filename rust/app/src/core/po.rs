@@ -76,6 +76,7 @@ pub fn py_path_str(path: &Path) -> String {
     let double_slash = raw.starts_with("//") && !raw.starts_with("///");
     let mut parts: Vec<String> = Vec::new();
     let mut absolute = false;
+    let mut has_prefix = false;
     for comp in path.components() {
         match comp {
             Component::RootDir => absolute = true,
@@ -83,7 +84,19 @@ pub fn py_path_str(path: &Path) -> String {
             Component::ParentDir => parts.push("..".to_string()),
             Component::Normal(os) => parts.push(os.to_string_lossy().into_owned()),
             Component::Prefix(prefix) => {
-                parts.push(prefix.as_os_str().to_string_lossy().into_owned())
+                has_prefix = true;
+                // Windows prefix: drive `D:` or UNC `\\server\share`.
+                // Normalize separators; the prefix already anchors the
+                // path, so no leading '/' may be added ("/D:/..." is an
+                // invalid pathname on Windows, os error 161).
+                parts.push(
+                    prefix
+                        .as_os_str()
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .trim_end_matches('/')
+                        .to_string(),
+                )
             }
         }
     }
@@ -99,7 +112,9 @@ pub fn py_path_str(path: &Path) -> String {
         };
     }
     let joined = parts.join("/");
-    if absolute {
+    if has_prefix {
+        joined
+    } else if absolute {
         if double_slash {
             format!("//{joined}")
         } else {
@@ -1204,6 +1219,20 @@ mod tests {
         assert_eq!(plural_forms("pt-BR"), "nplurals=2; plural=(n > 1);");
         assert_eq!(plural_forms("pt_BR"), "nplurals=2; plural=(n > 1);");
         assert_eq!(plural_forms("xx"), "nplurals=2; plural=(n != 1);");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_prefix_path_str() {
+        // Regression: "/D:/..." is ERROR_BAD_PATHNAME (os error 161).
+        assert_eq!(
+            py_path_str(Path::new(r"D:\Mod Area\po_native\view.json")),
+            "D:/Mod Area/po_native/view.json"
+        );
+        assert_eq!(
+            py_path_str(Path::new(r"\\server\share\a.po")),
+            "//server/share/a.po"
+        );
     }
 
     #[test]
