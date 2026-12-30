@@ -1,0 +1,23 @@
+name: lock-update
+
+on:
+  workflow_dispatch:
+
+jobs:
+  lock:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Update engine lock
+        working-directory: rust/app
+        run: cargo generate-lockfile
+      - name: Update GUI lock
+        working-directory: rust/gui/src-tauri
+        run: cargo generate-lockfile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: locks
+          path: |
+            rust/app/Cargo.lock
+            rust/gui/src-tauri/Cargo.lock
