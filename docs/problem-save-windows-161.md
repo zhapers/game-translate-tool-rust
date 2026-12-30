@@ -3,6 +3,13 @@
 Laporan buat AI/agent berikutnya yang memeriksa bug ini di desktop Sul.
 Baca `AGENTS.md` di root repo dulu. Panggil user **Sul**.
 
+**Status: selesai (2026-12-30).** Di build `v0.1.0 (7fd0f8a)`, Save di
+project DST Sul lolos di Windows: banner pending hilang dan Done naik
+ke 13. Ada tiga root cause, dan semuanya sudah diperbaiki:
+`/D:/...` (`00e1290`), verbatim `//?/D:/...` (`5edb221`), dan bentuk
+tiga-slash dari engine lama (`7fd0f8a`). Masalah turunan di sidecar
+lama dicatat di `docs/problem-import-lua-dst.md`.
+
 ## Gejala
 
 - App: GT Review (Tauri), portable Windows, build dari GitHub Actions
