@@ -231,6 +231,14 @@ baris, `translateTargets` 3.291 draft; approve memindahkan draft ke
 `translated` benar, ekspor `strings.lua` memuat terjemahan; workspace
 asli tidak tersentuh.
 
+Uji 30 baris Menu & UI nyata lewat 9Router `ORC` (salinan workspace):
+27 hasil dalam 55 detik, 3 baris gagal karena provider HTTP 503 di
+tengah chunk (saldo provider upstream habis). Hasil parsial 27 tetap
+dikembalikan dan di-apply (`translated: 27`), token placeholder utuh.
+Ini menguji jalur gagal-sebagian: GUI menyimpan draft chunk yang sudah
+masuk, menampilkan error, dan baris yang belum dapat bisa diulang dengan
+klik Translate lagi.
+
 ## Langkah berikutnya
 
 1. Riset format `strings.lua` dan pilihan parser. File game dianggap
