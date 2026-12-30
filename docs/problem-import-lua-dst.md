@@ -166,8 +166,22 @@ pada semua bundle, `scripts.zip` dibuka): `sampled_units` 1612 dari 2000,
 kebagian sampel. Belum termasuk file `.lua` di luar `scripts.zip` yang
 lolos regex, jadi marginnya tipis.
 
-Arah perbaikan: naikkan batas entri/total ZIP di `zip_entries`, lalu
-periksa ulang budget scan pada `databundles` asli.
+Perbaikan: `1527094` menaikkan `MAX_ENTRIES` 4096 ke 16384 dan
+`MAX_TOTAL_BYTES` 256 MB ke 512 MB, plus test ZIP 5000/16385 entri.
+`bd59b0b` menambah `#[derive(Debug)]` di `ZipEntryMeta` supaya test
+`unwrap_err()` bisa compile. CI hijau, 103 test passed.
+
+Hasil scan `data\databundles` dengan `gtrans.exe` build `bd59b0b`:
+`errors` 0, `not_checked` 0, `sampled_units` 1580, `containers_opened` 7.
+`scripts/strings.lua` ada di `candidates` dengan `adapter_id: "lua"`,
+`role: "supplemental"`, `n_entries: 14499`. `scripts/languages/strings.pot`
+tetap `po | primary | 90126`.
+
+Catatan: total kandidat 406, kebanyakan skrip `.lua` lain di `scripts.zip`
+yang punya tabel di kolom 0 (`map/static_layouts/*`, `misc_items.lua`,
+`clothing.lua`, `scrapbookdata.lua`, `speech_*.lua`). GUI memilih semua
+`primary` dan `supplemental` secara default, jadi sebelum import Sul perlu
+membatalkan centang file yang tidak diinginkan, atau deteksinya diperketat.
 
 ## Langkah berikutnya
 
