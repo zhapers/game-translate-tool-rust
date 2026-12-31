@@ -68,7 +68,7 @@ async fn run_engine(args: Vec<String>, cwd: Option<String>, timeout_secs: u64, a
 }
 
 // key -> pid of engine child currently running, so cancel_engine can kill it now.
-static ACTIVE: std::sync::Mutex<std::collections::HashMap<String, u32>> = std::sync::Mutex::new(std::collections::HashMap::new());
+static ACTIVE: std::sync::Mutex<std::collections::BTreeMap<String, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 struct ActiveGuard(String);
 impl Drop for ActiveGuard {
