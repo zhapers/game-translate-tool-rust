@@ -239,6 +239,17 @@ Ini menguji jalur gagal-sebagian: GUI menyimpan draft chunk yang sudah
 masuk, menampilkan error, dan baris yang belum dapat bisa diulang dengan
 klik Translate lagi.
 
+Pacing rate limit (`7dff563`, `c60e2b0`): error 429 `30 requests per
+minute` masih muncul setelah fix retry karena engine mengirim request
+terus-menerus. Sekarang `rate_limit_rpm` membaca angka N dari body
+`N requests per minute`, provider men-set pacing `60/(N-1)` detik per
+request (dibagi antar worker), retry rate-limit sampai 6 percobaan, dan
+`ai-translate` mengembalikan `"max_rpm"` yang dipelajari. GUI menyimpan
+`max_rpm` di `ai-provider.json` dan mengirim `--max-rpm` ke chunk
+berikutnya. Uji nyata 9Router `Snifox AI/deepseek/deepseek-v4.1-flash-ultrafast`
+40 baris dalam 4 chunk: semua sukses, chunk 2 belajar `max_rpm=30`,
+chunk 3 35,8 detik dan chunk 4 19,7 detik. CI hijau 117 test passed.
+
 Error nyata di app Sul (2026-12-31): provider membungkus 429
 `rate limit exceeded: 30 requests per minute (reset after 11s)` sebagai
 HTTP 503. Engine lama retry 1+2+3 = 6 detik lalu menyerah sebelum reset
