@@ -152,3 +152,16 @@ byte-for-byte identical to `build_prompt`, so default behavior is unchanged.
 `"instruction"` only when the instruction is non-empty. `help_text::TRANSLATE`
 is extended with two option lines for these flags (the earlier
 "left untouched" note applies only to `--api-key-env`).
+
+### Language names in prompts and plural forms
+
+`providers::language_name` now maps ~80 ISO-639-1 codes to human-readable
+English names (case-insensitive, `_` or `-`) and resolves common variants
+(`pt-BR`, `pt-PT`, `zh-Hans`/`zh-CN`/`zh-SG`, `zh-Hant`/`zh-TW`/`zh-HK`,
+`es-419`, `en-US`/`en-GB`/`en-AU`, `fr-CA`, `sr-Latn`/`sr-Cyrl`) before
+falling back to the language prefix and finally the raw code. `PLURAL_FORMS`
+in `po.rs` gains CLDR entries for `jv`, `su`, `ms`, `fil`, `tl`, `hi`, `bn`,
+`ur`, `fa`, `he`, `uk`, `sr`, `hr`, `bs`, `cs`, `sk`, `hu`, `ro`, `bg`,
+`el`, `sv`, `da`, `fi`, `nb`, `no`, `ca`, `ta`, `te`, `ml`, `kn`; index 1
+stays `en` because unknown locales fall back to it. Prompt text for `en`/`id`
+is unchanged; other codes now get named in the prompt instead of raw codes.

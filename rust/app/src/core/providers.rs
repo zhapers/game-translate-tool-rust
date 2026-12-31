@@ -75,10 +75,102 @@ impl Provider for FakeProvider {
 }
 
 fn language_name(code: &str) -> &str {
-    match code {
+    let lower = code.replace('_', "-").to_ascii_lowercase();
+    match lower.as_str() {
+        "pt-br" => return "Portuguese (Brazil)",
+        "pt-pt" => return "Portuguese (Portugal)",
+        "zh-hans" | "zh-cn" | "zh-sg" => return "Chinese (Simplified)",
+        "zh-hant" | "zh-tw" | "zh-hk" => return "Chinese (Traditional)",
+        "es-419" => return "Spanish (Latin America)",
+        "en-us" => return "English (US)",
+        "en-gb" => return "English (UK)",
+        "en-au" => return "English (Australia)",
+        "fr-ca" => return "French (Canada)",
+        "sr-latn" => return "Serbian (Latin)",
+        "sr-cyrl" => return "Serbian (Cyrillic)",
+        _ => {}
+    }
+    match lower.split('-').next().unwrap_or("") {
         "en" => "English",
         "id" => "Indonesian",
-        other => other,
+        "jv" => "Javanese",
+        "su" => "Sundanese",
+        "ms" => "Malay",
+        "fil" => "Filipino",
+        "tl" => "Tagalog",
+        "vi" => "Vietnamese",
+        "th" => "Thai",
+        "zh" => "Chinese",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "ar" => "Arabic",
+        "hi" => "Hindi",
+        "bn" => "Bengali",
+        "ur" => "Urdu",
+        "fa" => "Persian",
+        "he" => "Hebrew",
+        "tr" => "Turkish",
+        "ru" => "Russian",
+        "uk" => "Ukrainian",
+        "pl" => "Polish",
+        "cs" => "Czech",
+        "sk" => "Slovak",
+        "hu" => "Hungarian",
+        "ro" => "Romanian",
+        "bg" => "Bulgarian",
+        "sr" => "Serbian",
+        "hr" => "Croatian",
+        "el" => "Greek",
+        "de" => "German",
+        "fr" => "French",
+        "es" => "Spanish",
+        "pt" => "Portuguese",
+        "it" => "Italian",
+        "nl" => "Dutch",
+        "sv" => "Swedish",
+        "no" | "nb" => "Norwegian",
+        "da" => "Danish",
+        "fi" => "Finnish",
+        "ca" => "Catalan",
+        "gl" => "Galician",
+        "eu" => "Basque",
+        "ta" => "Tamil",
+        "te" => "Telugu",
+        "ml" => "Malayalam",
+        "kn" => "Kannada",
+        "mr" => "Marathi",
+        "gu" => "Gujarati",
+        "pa" => "Punjabi",
+        "ne" => "Nepali",
+        "si" => "Sinhala",
+        "km" => "Khmer",
+        "lo" => "Lao",
+        "my" => "Burmese",
+        "mn" => "Mongolian",
+        "kk" => "Kazakh",
+        "uz" => "Uzbek",
+        "sw" => "Swahili",
+        "ha" => "Hausa",
+        "yo" => "Yoruba",
+        "ig" => "Igbo",
+        "am" => "Amharic",
+        "af" => "Afrikaans",
+        "zu" => "Zulu",
+        "xh" => "Xhosa",
+        "et" => "Estonian",
+        "lv" => "Latvian",
+        "lt" => "Lithuanian",
+        "sl" => "Slovenian",
+        "sq" => "Albanian",
+        "mk" => "Macedonian",
+        "bs" => "Bosnian",
+        "ka" => "Georgian",
+        "hy" => "Armenian",
+        "az" => "Azerbaijani",
+        "ky" => "Kyrgyz",
+        "tg" => "Tajik",
+        "tk" => "Turkmen",
+        _ => code,
     }
 }
 
@@ -958,8 +1050,28 @@ mod tests {
             "Please translate the following English text into Indonesian:\n\n\nHello {0}!"
         ));
         let p = build_prompt("x", "ja", "id", true);
-        assert!(p.contains("professional ja (ja) to Indonesian (id)"));
+        assert!(p.contains("professional Japanese (ja) to Indonesian (id)"));
         assert!(p.contains("IMPORTANT: Keep every placeholder"));
+    }
+
+    #[test]
+    fn language_name_maps_common_codes_and_variants() {
+        assert_eq!(language_name("jv"), "Javanese");
+        assert_eq!(language_name("su"), "Sundanese");
+        assert_eq!(language_name("pt-br"), "Portuguese (Brazil)");
+        assert_eq!(language_name("zh-Hans"), "Chinese (Simplified)");
+        assert_eq!(language_name("zh-Hant"), "Chinese (Traditional)");
+        assert_eq!(language_name("zh_CN"), "Chinese (Simplified)");
+        assert_eq!(language_name("fil"), "Filipino");
+        assert_eq!(language_name("xx"), "xx");
+        assert_eq!(language_name("id"), "Indonesian");
+        assert_eq!(language_name("ja"), "Japanese");
+        let p = build_prompt("x", "ja", "jv", false);
+        assert!(p.contains("professional Japanese (ja) to Javanese (jv) translator"));
+        assert_eq!(
+            build_prompt_with_extra("x", "ja", "jv", false, ""),
+            build_prompt("x", "ja", "jv", false)
+        );
     }
 
     #[test]

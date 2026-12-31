@@ -44,6 +44,60 @@ pub const PLURAL_FORMS: &[(&str, &str)] = &[
         "ar",
         "nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 && n%100<=99 ? 4 : 5);",
     ),
+    ("jv", "nplurals=1; plural=0;"),
+    ("su", "nplurals=1; plural=0;"),
+    ("ms", "nplurals=1; plural=0;"),
+    ("fil", "nplurals=2; plural=(n != 1 && n != 2 && n != 3);"),
+    ("tl", "nplurals=2; plural=(n != 1 && n != 2 && n != 3);"),
+    ("hi", "nplurals=2; plural=(n != 1);"),
+    ("bn", "nplurals=2; plural=(n != 1);"),
+    ("ur", "nplurals=2; plural=(n != 1);"),
+    ("fa", "nplurals=2; plural=(n > 1);"),
+    (
+        "he",
+        "nplurals=4; plural=(n==1 ? 0 : n==2 ? 1 : n>10 && n%10==0 ? 2 : 3);",
+    ),
+    (
+        "uk",
+        "nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);",
+    ),
+    (
+        "sr",
+        "nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);",
+    ),
+    (
+        "hr",
+        "nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);",
+    ),
+    (
+        "bs",
+        "nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);",
+    ),
+    (
+        "cs",
+        "nplurals=3; plural=(n==1 ? 0 : n>=2 && n<=4 ? 1 : 2);",
+    ),
+    (
+        "sk",
+        "nplurals=3; plural=(n==1 ? 0 : n>=2 && n<=4 ? 1 : 2);",
+    ),
+    ("hu", "nplurals=2; plural=(n != 1);"),
+    (
+        "ro",
+        "nplurals=3; plural=(n==1 ? 0 : (n==0 || (n%100>0 && n%100<20)) ? 1 : 2);",
+    ),
+    ("bg", "nplurals=2; plural=(n != 1);"),
+    ("el", "nplurals=2; plural=(n != 1);"),
+    ("sv", "nplurals=2; plural=(n != 1);"),
+    ("da", "nplurals=2; plural=(n != 1);"),
+    ("fi", "nplurals=2; plural=(n != 1);"),
+    ("nb", "nplurals=2; plural=(n != 1);"),
+    ("no", "nplurals=2; plural=(n != 1);"),
+    ("ca", "nplurals=2; plural=(n != 1);"),
+    ("ta", "nplurals=2; plural=(n != 1);"),
+    ("te", "nplurals=2; plural=(n != 1);"),
+    ("ml", "nplurals=2; plural=(n != 1);"),
+    ("kn", "nplurals=2; plural=(n != 1);"),
 ];
 
 pub fn plural_forms(locale: &str) -> &'static str {
@@ -1230,6 +1284,21 @@ mod tests {
         );
         assert_eq!(plural_forms("pt-BR"), "nplurals=2; plural=(n > 1);");
         assert_eq!(plural_forms("pt_BR"), "nplurals=2; plural=(n > 1);");
+        assert_eq!(plural_forms("xx"), "nplurals=2; plural=(n != 1);");
+    }
+
+    #[test]
+    fn plural_forms_extra_locales() {
+        assert_eq!(PLURAL_FORMS[1].0, "en");
+        assert_eq!(plural_forms("jv"), "nplurals=1; plural=0;");
+        assert_eq!(plural_forms("su"), "nplurals=1; plural=0;");
+        assert_eq!(
+            plural_forms("fil"),
+            "nplurals=2; plural=(n != 1 && n != 2 && n != 3);"
+        );
+        assert_eq!(plural_forms("tl"), "nplurals=2; plural=(n != 1 && n != 2 && n != 3);");
+        assert_eq!(plural_forms("hi"), "nplurals=2; plural=(n != 1);");
+        assert_eq!(plural_forms("fil-PH"), "nplurals=2; plural=(n != 1 && n != 2 && n != 3);");
         assert_eq!(plural_forms("xx"), "nplurals=2; plural=(n != 1);");
     }
 
