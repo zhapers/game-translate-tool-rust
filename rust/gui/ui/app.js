@@ -33,7 +33,8 @@ const state = {
   locale: localStorage.getItem("gt-locale") || "id", busy: false,
   shellStatus: {kind:"info", text:"Buat proyek terjemahan, lanjutkan view.json yang ada, atau pindai folder game."},
   create: {source:"", workspace:"", unpack:true},
-  provider: {base_url:"", model:"", api_key:"", max_rpm: 0}, translate: null,
+  provider: {base_url:"", model:"", api_key:"", max_rpm: 0, instruction: ""}, translate: null,
+  translateLast: null,
 };
 document.documentElement.dataset.theme = state.theme;
 
@@ -41,9 +42,9 @@ document.documentElement.dataset.theme = state.theme;
 async function readText(p){ return invoke("read_text", {path:p}); }
 async function writeAtomic(p, c){ return invoke("write_text_atomic", {path:p, content:c}); }
 async function exists(p){ return inTauri ? invoke("path_exists", {path:p}) : false; }
-async function runEngine(args, cwd, timeoutSecs, apiKey = null){
+async function runEngine(args, cwd, timeoutSecs, apiKey = null, cancelKey = null){
   if (!inTauri) throw new Error("Engine butuh aplikasi Tauri (mode demo browser).");
-  return invoke("run_engine", {args, cwd: cwd || null, timeoutSecs, apiKey: apiKey || null});
+  return invoke("run_engine", {args, cwd: cwd || null, timeoutSecs, apiKey: apiKey || null, cancelKey: cancelKey || null});
 }
 async function pickFile(filters){
   if (!inTauri) return null;
@@ -76,6 +77,30 @@ function renderStatus(){
   const dc = $("#dirty-count");
   dc.textContent = dirty ? `${dirty} perubahan belum disimpan` : "";
   dc.classList.toggle("hidden", !dirty);
+  renderLiveTranslate();
+}
+function renderLiveTranslate(){
+  const el = $("#translate-status");
+  if (!el) return;
+  const tr = state.translate || state.translateLast;
+  if (!tr){
+    el.textContent = ""; el.classList.add("hidden");
+    return;
+  }
+  const pct = tr.total ? Math.round(100 * tr.done / tr.total) : 0;
+  let label;
+  if (tr.phase === "running"){
+    label = tr.stop ? `AI menghentikan... ${fmt(tr.done)}/${fmt(tr.total)}` : `AI ${fmt(tr.done)}/${fmt(tr.total)} (${pct}%)`;
+  } else if (tr.phase === "failed"){
+    label = `AI gagal: ${fmt(tr.done)}/${fmt(tr.total)}`;
+  } else if (tr.phase === "stopped"){
+    label = `AI dihentikan: ${fmt(tr.done)}/${fmt(tr.total)}`;
+  } else {
+    label = `Draft AI siap: ${fmt(tr.done)}`;
+  }
+  el.textContent = label;
+  el.classList.remove("hidden");
+  el.title = tr.phase === "running" ? "Klik untuk membuka progres terjemahan" : "Klik untuk membuka ringkasan terjemahan terakhir";
 }
 
 /* ---------- tab model ---------- */
@@ -931,7 +956,7 @@ function insertToken(tab, token){
 /* ---------- AI provider + translate ---------- */
 function providerPath(){ return joinPath(state.root, "ai-provider.json"); }
 async function loadProvider(){
-  state.provider = {base_url:"", model:"", api_key:"", max_rpm: 0};
+  state.provider = {base_url:"", model:"", api_key:"", max_rpm: 0, instruction: ""};
   try{
     if (!state.root || !inTauri || !(await exists(providerPath()))) return;
     const cfg = JSON.parse(await readText(providerPath()));
@@ -939,14 +964,16 @@ async function loadProvider(){
     if (cfg.api_key_enc){ try{ key = await invoke("secret_unprotect", {blobHex: cfg.api_key_enc}); }catch(_){ key = ""; } }
     else key = cfg.api_key_plain || "";
     state.provider = {base_url: cfg.base_url || "", model: cfg.model || "", api_key: key || "",
-                      max_rpm: Number(cfg.max_rpm) > 0 ? Number(cfg.max_rpm) : 0};
-  }catch(_){ state.provider = {base_url:"", model:"", api_key:"", max_rpm: 0}; }
+                      max_rpm: Number(cfg.max_rpm) > 0 ? Number(cfg.max_rpm) : 0,
+                      instruction: typeof cfg.instruction === "string" ? cfg.instruction : ""};
+  }catch(_){ state.provider = {base_url:"", model:"", api_key:"", max_rpm: 0, instruction: ""}; }
 }
 async function saveProviderCfg(){
   const p = state.provider;
   let cfg = {base_url: p.base_url, model: p.model};
   if (p.max_rpm > 0) cfg.max_rpm = p.max_rpm;
   else { try{ const old = JSON.parse(await readText(providerPath())); if (old.max_rpm > 0) cfg.max_rpm = old.max_rpm; }catch(_){} }
+  if (p.instruction) cfg.instruction = p.instruction;
   let note = "";
   if (p.api_key){
     try{
@@ -973,7 +1000,7 @@ function showSettings(){
     <div class="card-head">
       <div class="titles">
         <h2 id="ov-title">Provider AI</h2>
-        <p class="sub">Ikuti langkah 1-4. Pengaturan ini dipakai tombol Terjemahkan AI.</p>
+        <p class="sub">Ikuti langkah 1-5. Pengaturan ini dipakai tombol Terjemahkan AI.</p>
       </div>
       <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><i class="fi fi-sr-cross" aria-hidden="true"></i></button>
     </div>
@@ -1010,6 +1037,14 @@ function showSettings(){
             <select id="ai-model" aria-label="Model dari server" disabled><option value="">Uji koneksi dulu untuk memuat model</option></select>
             <input id="ai-model-manual" value="${esc(p.model)}" placeholder="Atau ketik nama model manual" aria-label="Nama model manual" autocomplete="off" spellcheck="false">
             <small class="hint">Pilih dari daftar, atau ketik manual bila server tidak mendaftarkan model.</small>
+          </div>
+        </section>
+        <section class="step">
+          <span class="step-n" aria-hidden="true">5</span>
+          <div class="step-body">
+            <label for="ai-instruction">Instruksi tambahan untuk AI (opsional)</label>
+            <textarea id="ai-instruction" rows="2" maxlength="4000" placeholder="mis. Pakai istilah menu game yang santai dan singkat">${esc(p.instruction || "")}</textarea>
+            <small class="hint">Dikirim ke AI setiap kali Terjemahkan AI. Kosongkan untuk prompt bawaan.</small>
           </div>
         </section>
       </div>
@@ -1068,7 +1103,8 @@ function showSettings(){
     const model = $("#ai-model-manual").value.trim() || $("#ai-model").value;
     if (!base){ setAiStatus("Base URL wajib diisi.", "fail"); $("#ai-base-url").focus(); return; }
     if (!model){ setAiStatus("Nama model wajib diisi. Uji koneksi atau ketik manual.", "fail"); $("#ai-model-manual").focus(); return; }
-    state.provider = {base_url: base, model, api_key: key, max_rpm: p.max_rpm || 0};
+    state.provider = {base_url: base, model, api_key: key, max_rpm: p.max_rpm || 0,
+      instruction: ($("#ai-instruction")?.value || "").trim()};
     try{
       const note = await saveProviderCfg();
       setStatus(note ? "info" : "success", note ? "AI provider tersimpan. " + note : "AI provider tersimpan.");
@@ -1171,6 +1207,68 @@ function showProviderNeeded(){
     </div></div>`);
   $("#ov-provider-go").onclick = () => { hideOverlay(); showSettings(); };
 }
+function translateProgressHtml(tr){
+  const running = tr.phase === "running";
+  const done = tr.done, total = tr.total;
+  return `<div class="card narrow modal-translate" role="dialog" aria-modal="true" aria-labelledby="tr-title">
+    <div class="card-head"><div class="titles">
+      <h2 id="tr-title">${running ? "Menerjemahkan draft..." : tr.title}</h2>
+      <p class="sub" id="tr-sub">${esc(tr.sub)}</p>
+    </div></div>
+    <div class="card-body">
+      <div class="tr-progress-row"><span>Progres</span><span id="tr-progress" class="num">${fmt(done)} / ${fmt(total)}</span></div>
+      <div class="tbar"><div id="tr-fill" style="width:${total ? (100 * done / total) : 0}%"></div></div>
+      ${tr.lastNote ? `<div id="tr-note" class="ai-status ${tr.phase === "failed" ? "fail" : tr.phase === "done" ? "ok" : "idle"}" role="status" aria-live="polite">${esc(tr.lastNote)}</div>` : `<div id="tr-note" class="ai-status idle" role="status" aria-live="polite">Mengirim permintaan ke provider... Draft belum disimpan ke PO; tinjau per kalimat setelah selesai.</div>`}
+      ${tr.instruction ? `<div class="tr-instruction">Instruksi: ${esc(tr.instruction)}</div>` : ""}
+    </div>
+    <div class="card-foot">
+      ${running
+        ? `<span class="grow" id="tr-foot">${tr.stop ? "Menghentikan proses..." : "Boleh ditutup; progres tetap tampil di status bar."}</span>
+           <button id="tr-stop" type="button" class="danger" ${tr.stop ? "disabled" : ""}>${tr.stop ? "Menghentikan..." : "Hentikan"}</button>`
+        : `<span class="grow"></span>
+           <button id="tr-close" class="primary" type="button" data-close data-autofocus>Tutup</button>`}
+    </div></div>`;
+}
+function wireTranslateOverlay(tr){
+  const stopBtn = $("#tr-stop");
+  if (!stopBtn || !tr.cancelKey) return;
+  stopBtn.onclick = async () => {
+    if (!state.translate) return;
+    state.translate.stop = true;
+    stopBtn.disabled = true;
+    stopBtn.textContent = "Menghentikan...";
+    renderLiveTranslate();
+    const foot = $("#tr-foot"); if (foot) foot.textContent = "Menghentikan proses...";
+    try{ await invoke("cancel_engine", {cancelKey: tr.cancelKey}); }catch(_){}
+  };
+}
+function showTranslateProgressOverlay(){
+  const tr = state.translate || state.translateLast;
+  if (!tr) return;
+  if (tr.phase !== "running"){
+    showAiTranslateSummary(tr.title, tr.sub, tr.done, tr.total, tr.note, tr.failed, tr.stopped, tr.warnCount, tr.instruction);
+    return;
+  }
+  showOverlay(translateProgressHtml(tr));
+  wireTranslateOverlay(tr);
+}
+function showAiTranslateSummary(title, sub, done, total, note, failed, stopped, warnCount, instruction){
+  showOverlay(`<div class="card narrow modal-translate" role="dialog" aria-modal="true" aria-labelledby="tr-title">
+    <div class="card-head"><div class="titles">
+      <h2 id="tr-title">${title}</h2>
+      <p class="sub" id="tr-sub">${esc(sub)}</p>
+    </div></div>
+    <div class="card-body">
+      <div class="tr-progress-row"><span>Progres</span><span id="tr-progress" class="num">${fmt(done)} / ${fmt(total)}</span></div>
+      <div class="tbar"><div id="tr-fill" style="width:${total ? (100 * done / total) : 0}%"></div></div>
+      <div id="tr-note" class="ai-status ${failed ? "fail" : stopped ? "idle" : "ok"}">${esc(note)}</div>
+      ${instruction ? `<div class="tr-instruction">Instruksi: ${esc(instruction)}</div>` : ""}
+    </div>
+    <div class="card-foot">
+      <span class="grow"></span>
+      <button id="tr-close" class="primary" type="button" data-close data-autofocus>Tutup</button>
+    </div></div>`);
+}
 function startAiTranslate(tab){
   if (!tab) return;
   const p = state.provider;
@@ -1181,42 +1279,35 @@ function startAiTranslate(tab){
   if (!tab.po || !tab.hash){ setStatus("failed", "Hanya baca: tidak ada hash snapshot PO."); return; }
   const total = targets.length;
   const catLabel = tab.category && tab.category !== "Semua" ? tab.category : "semua kategori";
-  let done = 0, warnCount = 0, stopped = false, failed = false, failMsg = "";
-  state.translate = {stop:false, done:0, total};
-  showOverlay(`<div class="card narrow modal-translate" role="dialog" aria-modal="true" aria-labelledby="tr-title">
-    <div class="card-head"><div class="titles">
-      <h2 id="tr-title">Menerjemahkan draft...</h2>
-      <p class="sub" id="tr-sub">${fmt(total)} baris · ${esc(catLabel)} · model ${esc(p.model)}</p>
-    </div></div>
-    <div class="card-body">
-      <div class="tr-progress-row"><span>Progres</span><span id="tr-progress" class="num">0 / ${total}</span></div>
-      <div class="tbar"><div id="tr-fill"></div></div>
-      <div id="tr-note" class="ai-status idle" role="status" aria-live="polite">Mengirim permintaan ke provider... Draft belum disimpan ke PO; tinjau per kalimat setelah selesai.</div>
-    </div>
-    <div class="card-foot">
-      <span class="grow" id="tr-foot">Jangan tutup aplikasi saat proses berjalan.</span>
-      <button id="tr-stop" type="button" class="danger">Hentikan</button>
-    </div></div>`);
+  const sub = `${fmt(total)} baris · ${catLabel} · model ${p.model}`;
+  const instruction = (p.instruction || "").trim();
+  const cancelKey = "translate-" + guid();
+  let done = 0, warnCount = 0;
+  state.translate = {stop:false, done:0, total, warnCount:0, startedAt:Date.now(), title:"Menerjemahkan draft...",
+    sub, phase:"running", lastNote:"", cancelKey, instruction};
+  const tr = state.translate;
+  showTranslateProgressOverlay();
+  renderLiveTranslate();
   const drawProgress = () => {
+    tr.done = done;
+    tr.warnCount = warnCount;
     const pr = $("#tr-progress"), fill = $("#tr-fill"), note = $("#tr-note");
-    if (pr) pr.textContent = `${done} / ${total}`;
+    if (pr) pr.textContent = `${fmt(done)} / ${fmt(total)}`;
     if (fill) fill.style.width = total ? (100 * done / total) + "%" : "0";
     if (note) note.textContent = warnCount
       ? `${warnCount} draft punya token bermasalah (token?). Draft belum disimpan ke PO; tinjau per kalimat setelah selesai.`
       : "Draft belum disimpan ke PO; tinjau per kalimat setelah selesai.";
-  };
-  $("#tr-stop").onclick = () => {
-    if (state.translate) state.translate.stop = true;
-    const b = $("#tr-stop"); if (b){ b.disabled = true; b.textContent = "Menghentikan..."; }
-    const foot = $("#tr-foot"); if (foot) foot.textContent = "Permintaan yang sedang berjalan diselesaikan dulu, lalu berhenti.";
+    renderLiveTranslate();
   };
   state.busy = true; render();
   (async () => {
+    let stopped = false, failed = false, failMsg = "";
     try{
       const workDir = joinPath(state.root, "work");
       await invoke("make_dir", {path: workDir}).catch(() => {});
       const uids = targets.map((r) => r.uid);
       for (let i = 0; i < uids.length; i += 10){
+        if (tr.stop){ stopped = true; break; }
         const chunkUids = uids.slice(i, i + 10);
         const items = chunkUids.map((uid) => tab.rows.find((r) => r.uid === uid))
           .filter((r) => r && r.status !== "no-translate" && String(r.source || "").trim())
@@ -1230,48 +1321,65 @@ function startAiTranslate(tab){
             "--api-key-env", "GTRANS_API_KEY", "--source-lang", "en", "--target-lang", tab.locale,
             "--timeout", "120", "--json"];
           if (p.max_rpm > 0) args.push("--max-rpm", String(p.max_rpm));
-          const res = await runEngine(args, dirOf(tab.po), 900, p.api_key);
+          if (instruction) args.push("--instruction", instruction);
+          const res = await runEngine(args, dirOf(tab.po), 900, p.api_key, cancelKey);
           try{ out = JSON.parse(res.stdout); }catch(_){ out = null; }
           if (!out){
-            failed = true; failMsg = (res.stderr || res.stdout || "ai-translate gagal").slice(0, 300);
-            setStatus("failed", failMsg);
+            if (tr.stop){
+              // Engine was killed by Stop: treat as stopped, not an error.
+              stopped = true;
+            } else {
+              failed = true; failMsg = (res.stderr || res.stdout || "ai-translate gagal").slice(0, 300);
+              setStatus("failed", failMsg);
+            }
           }
-        }catch(e){ failed = true; failMsg = String(e.message || e); setStatus("failed", failMsg); }
+        }catch(e){
+          if (tr.stop){ stopped = true; }
+          else { failed = true; failMsg = String(e.message || e); setStatus("failed", failMsg); }
+        }
         finally{ await invoke("remove_file", {path: reqPath}).catch(() => {}); }
         if (failed) break;
-        // Provider membatasi request/menit: pelajari batasnya dan pakai untuk chunk berikutnya.
-        if (out.max_rpm > 0 && out.max_rpm !== p.max_rpm){
-          p.max_rpm = out.max_rpm;
-          await saveProviderCfg().catch(() => {});
+        if (out){
+          // Provider membatasi request/menit: pelajari batasnya dan pakai untuk chunk berikutnya.
+          if (out.max_rpm > 0 && out.max_rpm !== p.max_rpm){
+            p.max_rpm = out.max_rpm;
+            await saveProviderCfg().catch(() => {});
+          }
+          const partialError = out.state !== "ready" ? ((out.errors || [])[0] || out.error || "ai-translate gagal") : null;
+          if (partialError){ failed = true; failMsg = partialError; }
+          for (const r of (out.results || [])){
+            const row = tab.rows.find((x) => x.uid === r.uid);
+            if (!row) continue;
+            const target = typeof r.target === "string" ? r.target : "";
+            if (!target.trim()) continue;
+            const viol = (r.violations || []).filter((v) => v && v.severity === "error")
+              .map((v) => ({code: v.code || "", detail: v.detail || ""}));
+            row.aiDraft = target;
+            row.aiViolations = viol;
+            row.aiApproved = false;
+            if (viol.length) warnCount++;
+            done++;
+          }
+          tr.done = done;
+          tr.warnCount = warnCount;
+          drawProgress();
+          await saveAiDrafts(tab);
+          if (stopped || tr.stop){ stopped = true; break; }
+          if (partialError){ setStatus("failed", partialError); break; }
+        } else if (stopped){
+          await saveAiDrafts(tab);
+          break;
         }
-        const partialError = out.state !== "ready" ? ((out.errors || [])[0] || out.error || "ai-translate gagal") : null;
-        if (partialError){ failed = true; failMsg = partialError; }
-        for (const r of (out.results || [])){
-          const row = tab.rows.find((x) => x.uid === r.uid);
-          if (!row) continue;
-          const target = typeof r.target === "string" ? r.target : "";
-          if (!target.trim()) continue;
-          const viol = (r.violations || []).filter((v) => v && v.severity === "error")
-            .map((v) => ({code: v.code || "", detail: v.detail || ""}));
-          row.aiDraft = target;
-          row.aiViolations = viol;
-          row.aiApproved = false;
-          if (viol.length) warnCount++;
-          done++;
-        }
-        if (state.translate) state.translate.done = done;
-        drawProgress();
-        await saveAiDrafts(tab);
-        if (partialError){ setStatus("failed", partialError); break; }
-        if (state.translate && state.translate.stop){ stopped = true; break; }
       }
     }catch(e){ failed = true; failMsg = String(e.message || e); setStatus("failed", failMsg); }
     finally{
-      state.translate = null;
-      state.busy = false;
-      render();
+      tr.phase = failed ? "failed" : stopped ? "stopped" : "done";
+      tr.stopped = !!stopped || !!tr.stop;
+      tr.failed = failed;
+      tr.stop = false;
       const kind = failed ? "failed" : stopped ? "stopped" : "done";
       const title = failed ? "Terjemahan gagal" : stopped ? "Terjemahan dihentikan" : "Terjemahan selesai";
+      tr.title = title;
       let note, statusMsg;
       if (failed){
         note = `${failMsg ? failMsg + " " : ""}${done ? `${done} draft yang sudah masuk tetap tersimpan. ` : ""}Periksa pengaturan provider lalu coba lagi.`;
@@ -1283,21 +1391,21 @@ function startAiTranslate(tab){
         note = `${done} draft siap ditinjau (${warnCount} token perlu dicek). Belum disimpan ke PO: klik Tutup, tinjau tiap baris, centang Setujui kalimat ini, lalu klik Simpan.`;
         statusMsg = `Terjemahan AI: ${done} draft siap ditinjau (${warnCount} token perlu dicek). Belum disimpan — centang yang setuju lalu klik Simpan.`;
       }
+      tr.lastNote = note;
+      tr.note = note;
+      tr.warnCount = warnCount;
+      tr.sub = sub;
+      tr.instruction = instruction;
+      state.translate = null;
+      state.translateLast = tr;
+      state.busy = false;
+      render();
       setStatus(failed ? "failed" : stopped ? "info" : "success", statusMsg);
-      showOverlay(`<div class="card narrow modal-translate" role="dialog" aria-modal="true" aria-labelledby="tr-title">
-        <div class="card-head"><div class="titles">
-          <h2 id="tr-title">${title}</h2>
-          <p class="sub" id="tr-sub">${fmt(total)} baris · ${esc(catLabel)} · model ${esc(p.model)}</p>
-        </div></div>
-        <div class="card-body">
-          <div class="tr-progress-row"><span>Progres</span><span id="tr-progress" class="num">${done} / ${total}</span></div>
-          <div class="tbar"><div id="tr-fill" style="width:${total ? (100 * done / total) : 0}%"></div></div>
-          <div id="tr-note" class="ai-status ${failed ? "fail" : stopped ? "idle" : "ok"}">${esc(note)}</div>
-        </div>
-        <div class="card-foot">
-          <span class="grow"></span>
-          <button id="tr-close" class="primary" type="button" data-close data-autofocus>Tutup</button>
-        </div></div>`);
+      const ov = $("#overlay");
+      if (ov && !ov.classList.contains("hidden") && ov.querySelector(".modal-translate")){
+        showAiTranslateSummary(title, sub, done, total, note, failed, stopped, warnCount, instruction);
+      }
+      renderLiveTranslate();
     }
   })();
 }
@@ -1426,6 +1534,7 @@ $("#btn-retry").onclick = () => { const t = state.tabs[state.active]; if (t) sav
 $("#btn-export").onclick = () => { const t = state.tabs[state.active]; if (t) exportGameFiles(t); };
 $("#btn-translate").onclick = () => { const t = state.tabs[state.active]; if (!t) return; if (!state.provider.base_url || !state.provider.model) showProviderNeeded(); else startAiTranslate(t); };
 $("#btn-settings").onclick = showSettings;
+if ($("#translate-status")) $("#translate-status").onclick = showTranslateProgressOverlay;
 let searchTimer = null;
 $("#search").addEventListener("input", (e) => {
   const tab = state.tabs[state.active]; if (!tab) return;

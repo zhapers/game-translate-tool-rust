@@ -61,13 +61,50 @@ fn which(name: &Path) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-async fn run_engine(args: Vec<String>, cwd: Option<String>, timeout_secs: u64, api_key: Option<String>) -> Result<EngineResult, String> {
-    tauri::async_runtime::spawn_blocking(move || run_engine_blocking(args, cwd, timeout_secs, api_key))
+async fn run_engine(args: Vec<String>, cwd: Option<String>, timeout_secs: u64, api_key: Option<String>, cancel_key: Option<String>) -> Result<EngineResult, String> {
+    tauri::async_runtime::spawn_blocking(move || run_engine_blocking(args, cwd, timeout_secs, api_key, cancel_key))
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn run_engine_blocking(args: Vec<String>, cwd: Option<String>, timeout_secs: u64, api_key: Option<String>) -> Result<EngineResult, String> {
+// key -> pid of engine child currently running, so cancel_engine can kill it now.
+static ACTIVE: std::sync::Mutex<std::collections::HashMap<String, u32>> = std::sync::Mutex::new(std::collections::HashMap::new());
+
+struct ActiveGuard(String);
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        if let Ok(mut m) = ACTIVE.lock() {
+            m.remove(&self.0);
+        }
+    }
+}
+
+#[tauri::command]
+fn cancel_engine(cancel_key: String) -> bool {
+    let pid = match ACTIVE.lock() {
+        Ok(m) => m.get(&cancel_key).copied(),
+        Err(_) => None,
+    };
+    let Some(pid) = pid else { return false; };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        return Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x0800_0000)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok();
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("kill").args(["-9", &pid.to_string()]).status().is_ok()
+    }
+}
+
+fn run_engine_blocking(args: Vec<String>, cwd: Option<String>, timeout_secs: u64, api_key: Option<String>, cancel_key: Option<String>) -> Result<EngineResult, String> {
     let engine = engine_path().ok_or("gtrans engine not found (set GTRANS_ENGINE or put gtrans on PATH)")?;
     let mut cmd = Command::new(&engine);
     cmd.args(&args)
@@ -86,6 +123,12 @@ fn run_engine_blocking(args: Vec<String>, cwd: Option<String>, timeout_secs: u64
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = cmd.spawn().map_err(|e| format!("cannot start {engine}: {e}"))?;
+    let _active_guard = cancel_key.filter(|k| !k.is_empty()).map(|k| {
+        if let Ok(mut m) = ACTIVE.lock() {
+            m.insert(k.clone(), child.id());
+        }
+        ActiveGuard(k)
+    });
     let mut out_pipe = child.stdout.take().unwrap();
     let mut err_pipe = child.stderr.take().unwrap();
     let out_thread = std::thread::spawn(move || {
@@ -318,6 +361,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             engine_path,
             run_engine,
+            cancel_engine,
             read_text,
             write_text_atomic,
             path_exists,

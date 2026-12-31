@@ -65,3 +65,11 @@ active category/filter. Results are drafts saved to `work/ai-drafts.json` (never
 to PO/journal). Review each sentence (checkbox per row or in the editor), then
 Save applies only the approved rows through the normal journal -> delta path.
 Tombol "Setujui semua" menyetujui semua draft di tampilan filter aktif sekaligus.
+
+Stop & progress: "Hentikan" kills the running `gtrans ai-translate` child
+process immediately (`cancel_engine` Tauri command, keyed by a per-run
+`cancelKey` passed to `run_engine`). Partial drafts already received are saved.
+The progress overlay can be closed with Esc/backdrop while running; a live
+indicator (`#translate-status`) in the status bar shows `AI done/total (%)`
+and reopens the progress/summary overlay on click. Optional extra prompt
+`instruction` is stored in `ai-provider.json` and sent as `--instruction`.
