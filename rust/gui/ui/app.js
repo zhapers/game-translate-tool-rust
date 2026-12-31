@@ -859,6 +859,13 @@ function translateTargets(tab){
     !String(r.target || "").trim() && r.aiDraft == null);
 }
 function aiDraftsPath(){ return joinPath(state.root, "work", "ai-drafts.json"); }
+function pathKey(p){
+  const s = String(p || "").replace(/\\/g, "/");
+  const unc = /^\/+\?\/+UNC\//i.test(s) || /^\/\/[^/?]/i.test(s);
+  const out = s.replace(/^\/+\?\/+UNC\/+/i, "").replace(/^\/+\?\/+/, "")
+    .replace(/^\/+/, "").replace(/\/{2,}/g, "/").toLowerCase();
+  return unc ? "//" + out : out;
+}
 async function readAiDrafts(){
   try{ return JSON.parse(await readText(aiDraftsPath())) || {}; }catch(_){ return {}; }
 }
@@ -870,6 +877,10 @@ async function saveAiDrafts(tab){
     for (const r of tab.rows){
       if (r.aiDraft != null) map[r.uid] = {target: r.aiDraft, violations: (r.aiViolations || []).map((v) => ({code: v.code || "", detail: v.detail || ""}))};
     }
+    const want = pathKey(tab.viewPath);
+    for (const k of Object.keys(all || {})){
+      if (k !== tab.viewPath && pathKey(k) === want) delete all[k];
+    }
     if (Object.keys(map).length) all[tab.viewPath] = map;
     else delete all[tab.viewPath];
     await invoke("make_dir", {path: joinPath(state.root, "work")}).catch(() => {});
@@ -880,7 +891,12 @@ async function loadAiDrafts(tab){
   if (!inTauri || !state.root) return;
   try{
     const all = await readAiDrafts();
-    const map = all && all[tab.viewPath];
+    let map = all[tab.viewPath];
+    if (!map || typeof map !== "object"){
+      const want = pathKey(tab.viewPath);
+      const hit = Object.keys(all || {}).find((k) => pathKey(k) === want);
+      map = hit ? all[hit] : null;
+    }
     if (!map || typeof map !== "object") return;
     for (const r of tab.rows){
       if (String(r.target || "").trim() || r.status === "no-translate" || !String(r.source || "").trim()) continue;
