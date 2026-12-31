@@ -239,6 +239,17 @@ Ini menguji jalur gagal-sebagian: GUI menyimpan draft chunk yang sudah
 masuk, menampilkan error, dan baris yang belum dapat bisa diulang dengan
 klik Translate lagi.
 
+Error nyata di app Sul (2026-12-31): provider membungkus 429
+`rate limit exceeded: 30 requests per minute (reset after 11s)` sebagai
+HTTP 503. Engine lama retry 1+2+3 = 6 detik lalu menyerah sebelum reset
+11 detik. Fix `572001f`: `retry_after_seconds` membaca `reset after Ns` /
+`retry after Ns` / `Retry-After: N` dari body, dan `pause_or_raise`
+menunggu `max(retry_delay * attempt, N)` (maksimal 120 detik). CI hijau
+115 test passed; smoke test mock 503 `reset after 2s` → retry sukses
+2 panggilan, 4,7 detik. Artifact:
+`GT-Review-windows-portable` 5.810.606 bytes
+(https://github.com/zhapers/game-translate-tool-rust/actions/runs/52883383018/artifacts/18295209103).
+
 ## Langkah berikutnya
 
 1. Riset format `strings.lua` dan pilihan parser. File game dianggap
