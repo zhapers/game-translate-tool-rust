@@ -312,7 +312,7 @@ select option{background:var(--surface);color:var(--ink)}
 .palette-item{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;width:100%;
   text-align:left;border:0;background:none;height:32px;padding:0 8px;border-radius:var(--radius);color:var(--ink);font-size:13px}
 .palette-item .fi{color:var(--muted)}
-.palette-item .pal-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.palette-item .pal-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.4}
 .palette-item.sel{background:var(--accent-soft);color:var(--accent)}
 .palette-item.sel .fi{color:var(--accent)}
 .palette-item kbd{background:transparent;border-color:var(--line);font-size:10.5px}
