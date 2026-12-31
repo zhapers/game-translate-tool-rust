@@ -563,6 +563,8 @@ function workbenchHtml(tab){
   const row = selectedRow(tab);
   const cats = categories(tab);
   const showCats = tab.layout === "dock" && cats.length > 2;
+  const draftCount = tab.rows.filter((r) => r.aiDraft != null).length;
+  const visibleDrafts = tab.filtered.filter((r) => r.aiDraft != null).length;
   return `
   <div class="wb-head">
     <select id="layout" aria-label="Layout">
@@ -571,7 +573,8 @@ function workbenchHtml(tab){
     </select>
     <span>Project target: <strong>${esc(tab.locale)}</strong></span>
     <span class="prog">${fmt(c.translated + c.fuzzy)} of ${fmt(c.total)} · ${pct1(c.translated + c.fuzzy, c.total)}</span>
-    ${tab.rows.filter((r) => r.aiDraft != null).length ? `<span class="muted">${tab.rows.filter((r) => r.aiDraft != null).length} draft AI</span>` : ""}
+    ${draftCount ? `<span class="muted">${draftCount} draft AI</span>` : ""}
+    ${visibleDrafts ? `<button id="btn-approve-all" title="Setujui semua draft AI di tampilan ini">Setujui semua (${visibleDrafts})</button>` : ""}
     <span class="spacer"></span>
     <button id="btn-drawer" class="ghost">${tab.drawer ? "Hide project" : "Project / agent"}</button>
   </div>
@@ -712,6 +715,18 @@ function bindWorkbench(tab){
   if (openFolder) openFolder.onclick = () => invoke("open_path", {path: dirOf(tab.viewPath)}).catch((e) => setStatus("failed", String(e)));
   const archives = $("#btn-archives");
   if (archives) archives.onclick = () => buildArchives(tab).catch((e) => setStatus("failed", String(e.message || e)));
+  const approveAll = $("#btn-approve-all");
+  if (approveAll) approveAll.onclick = async () => {
+    const targets = tab.filtered.filter((r) => r.aiDraft != null);
+    if (!targets.length) return;
+    if (!await confirmOverlay("Setujui semua draft AI di tampilan ini?",
+        `${targets.length} kalimat akan dipindahkan ke daftar siap-simpan (belum masuk PO sampai klik Save). Kalimat dengan token rusak ditandai fuzzy.`,
+        `Setujui ${targets.length} kalimat`)) return;
+    for (const row of targets) approveAiRowInner(tab, row);
+    await saveAiDrafts(tab);
+    render();
+    setStatus("info", `${dirtyRows(tab).length} kalimat siap disimpan. Klik Save untuk menerapkan.`);
+  };
   bindEditor(tab);
 }
 function bindEditor(tab){
@@ -910,12 +925,16 @@ async function loadAiDrafts(tab){
     }
   }catch(_){}
 }
-function approveAiRow(tab, uid){
-  const row = tab.rows.find((r) => r.uid === uid);
-  if (!row || row.aiDraft == null) return;
+function approveAiRowInner(tab, row){
+  if (!row || row.aiDraft == null) return false;
   row.target = row.aiDraft; row.dirty = true;
   row.fuzzyPending = (row.aiViolations || []).length > 0;
   row.aiApproved = true; row.aiDraft = null; row.aiViolations = [];
+  return true;
+}
+function approveAiRow(tab, uid){
+  const row = tab.rows.find((r) => r.uid === uid);
+  if (!approveAiRowInner(tab, row)) return;
   saveAiDrafts(tab);
   render();
   const dirty = dirtyRows(tab).length;

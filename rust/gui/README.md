@@ -61,3 +61,4 @@ AI translate: one click on Translate runs on the rows currently shown by the
 active category/filter. Results are drafts saved to `work/ai-drafts.json` (never
 to PO/journal). Review each sentence (checkbox per row or in the editor), then
 Save applies only the approved rows through the normal journal -> delta path.
+Tombol "Setujui semua" menyetujui semua draft di tampilan filter aktif sekaligus.
