@@ -24,7 +24,16 @@ const guid = () => crypto.randomUUID ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx
 const LOCALES = [["en","English"],["id","Indonesian"],["es","Spanish"],["pt-BR","Portuguese (Brazil)"],
   ["fr","French"],["de","German"],["it","Italian"],["nl","Dutch"],["ru","Russian"],["pl","Polish"],
   ["tr","Turkish"],["vi","Vietnamese"],["th","Thai"],["zh-Hans","Chinese (Simplified)"],["ja","Japanese"],
-  ["ko","Korean"],["ar","Arabic"]];
+  ["ko","Korean"],["ar","Arabic"],
+  ["en-US","English (US)"],["en-GB","English (UK)"],["es-419","Spanish (Latin America)"],["pt","Portuguese"],
+  ["zh-Hant","Chinese (Traditional)"],
+  ["cs","Czech"],["sk","Slovak"],["hu","Hungarian"],["ro","Romanian"],["uk","Ukrainian"],["bg","Bulgarian"],
+  ["sr","Serbian"],["hr","Croatian"],["el","Greek"],["sv","Swedish"],["da","Danish"],["fi","Finnish"],
+  ["nb","Norwegian"],["ca","Catalan"],
+  ["fa","Persian"],["ur","Urdu"],["he","Hebrew"],["hi","Hindi"],["bn","Bengali"],
+  ["ta","Tamil"],["te","Telugu"],["ml","Malayalam"],
+  ["jv","Javanese"],["su","Sundanese"],["fil","Filipino"],["ms","Malay"],["my","Burmese"],["km","Khmer"],
+  ["lo","Lao"]];
 const STATUS_LABEL = {new:"Menunggu", translated:"Selesai", fuzzy:"Fuzzy", "no-translate":"Dilewati", "empty-source":"Sumber kosong"};
 const FILTERS = [["all","Semua"],["new","Menunggu"],["translated","Selesai"],["fuzzy","Fuzzy"]];
 
@@ -324,9 +333,7 @@ async function reloadLatestPo(tab){
 }
 
 /* ---------- create / scan / export / archives ---------- */
-function validLocale(code){
-  return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(code) && code.length >= 2 && code.length <= 63;
-}
+function validLocale(code){ return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(code) && code.length >= 2 && code.length <= 63; }
 async function createProject(reportPath){
   const {source, workspace, unpack} = state.create;
   if (!validLocale(state.locale)){ setStatus("failed", `Kode locale tidak valid: ${state.locale}`); return; }
@@ -1571,12 +1578,13 @@ function syncLocale(fromPreset){
     const match = LOCALES.find(([c]) => c.toLowerCase() === typed.toLowerCase());
     state.locale = match ? match[0] : typed;
   }
-  preset.value = LOCALES.some(([c]) => c === state.locale) ? state.locale : preset.value;
+  const idx = LOCALES.findIndex(([c]) => c === state.locale);
+  preset.selectedIndex = idx;
   code.value = state.locale;
   localStorage.setItem("gt-locale", state.locale);
   if (inTauri && state.root) writeAtomic(joinPath(state.root, "target-locale.txt"), state.locale).catch(() => {});
-  $("#locale-hint").textContent = validLocale(state.locale)
-    ? "Dipakai untuk proyek baru." : "Kode locale tidak valid.";
+  $("#locale-hint").textContent = !validLocale(state.locale) ? "Kode locale tidak valid."
+    : idx < 0 ? "Kode kustom dipakai untuk proyek baru." : "Dipakai untuk proyek baru.";
 }
 preset.onchange = () => syncLocale(true);
 code.onchange = () => syncLocale(false);
