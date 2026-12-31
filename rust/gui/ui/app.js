@@ -33,7 +33,7 @@ const state = {
   locale: localStorage.getItem("gt-locale") || "id", busy: false,
   shellStatus: {kind:"info", text:"Create a project, resume an existing view.json, or scan a game folder."},
   create: {source:"", workspace:"", unpack:true},
-  provider: {base_url:"", model:"", api_key:""}, translate: null,
+  provider: {base_url:"", model:"", api_key:"", max_rpm: 0}, translate: null,
 };
 document.documentElement.dataset.theme = state.theme;
 
@@ -757,19 +757,22 @@ function insertToken(tab, token){
 /* ---------- AI provider + translate ---------- */
 function providerPath(){ return joinPath(state.root, "ai-provider.json"); }
 async function loadProvider(){
-  state.provider = {base_url:"", model:"", api_key:""};
+  state.provider = {base_url:"", model:"", api_key:"", max_rpm: 0};
   try{
     if (!state.root || !inTauri || !(await exists(providerPath()))) return;
     const cfg = JSON.parse(await readText(providerPath()));
     let key = "";
     if (cfg.api_key_enc){ try{ key = await invoke("secret_unprotect", {blobHex: cfg.api_key_enc}); }catch(_){ key = ""; } }
     else key = cfg.api_key_plain || "";
-    state.provider = {base_url: cfg.base_url || "", model: cfg.model || "", api_key: key || ""};
-  }catch(_){ state.provider = {base_url:"", model:"", api_key:""}; }
+    state.provider = {base_url: cfg.base_url || "", model: cfg.model || "", api_key: key || "",
+                      max_rpm: Number(cfg.max_rpm) > 0 ? Number(cfg.max_rpm) : 0};
+  }catch(_){ state.provider = {base_url:"", model:"", api_key:"", max_rpm: 0}; }
 }
 async function saveProviderCfg(){
   const p = state.provider;
   let cfg = {base_url: p.base_url, model: p.model};
+  if (p.max_rpm > 0) cfg.max_rpm = p.max_rpm;
+  else { try{ const old = JSON.parse(await readText(providerPath())); if (old.max_rpm > 0) cfg.max_rpm = old.max_rpm; }catch(_){} }
   let note = "";
   if (p.api_key){
     try{
@@ -842,7 +845,7 @@ function showSettings(){
     const base = $("#ai-base-url").value.trim();
     const key = $("#ai-api-key").value;
     const model = $("#ai-model-manual").value.trim() || $("#ai-model").value;
-    state.provider = {base_url: base, model, api_key: key};
+    state.provider = {base_url: base, model, api_key: key, max_rpm: p.max_rpm || 0};
     try{
       const note = await saveProviderCfg();
       setStatus(note ? "info" : "success", note ? "AI provider tersimpan. " + note : "AI provider tersimpan.");
@@ -952,10 +955,11 @@ function startAiTranslate(tab){
         await writeAtomic(reqPath, JSON.stringify({items}));
         let out = null;
         try{
-          const res = await runEngine(["ai-translate", reqPath, "--base-url", p.base_url, "--model", p.model,
+          const args = ["ai-translate", reqPath, "--base-url", p.base_url, "--model", p.model,
             "--api-key-env", "GTRANS_API_KEY", "--source-lang", "en", "--target-lang", tab.locale,
-            "--timeout", "120", "--json"],
-            dirOf(tab.po), 900, p.api_key);
+            "--timeout", "120", "--json"];
+          if (p.max_rpm > 0) args.push("--max-rpm", String(p.max_rpm));
+          const res = await runEngine(args, dirOf(tab.po), 900, p.api_key);
           try{ out = JSON.parse(res.stdout); }catch(_){ out = null; }
           if (!out){
             failed = true;
@@ -964,6 +968,11 @@ function startAiTranslate(tab){
         }catch(e){ failed = true; setStatus("failed", String(e.message || e)); }
         finally{ await invoke("remove_file", {path: reqPath}).catch(() => {}); }
         if (failed) break;
+        // Provider membatasi request/menit: pelajari batasnya dan pakai untuk chunk berikutnya.
+        if (out.max_rpm > 0 && out.max_rpm !== p.max_rpm){
+          p.max_rpm = out.max_rpm;
+          await saveProviderCfg().catch(() => {});
+        }
         const partialError = out.state !== "ready" ? ((out.errors || [])[0] || out.error || "ai-translate gagal") : null;
         if (partialError) failed = true;
         for (const r of (out.results || [])){
