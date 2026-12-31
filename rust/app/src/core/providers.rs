@@ -130,6 +130,25 @@ fn short_body(body: &str) -> String {
     }
 }
 
+/// Extract a server hint like `reset after 11s`, `retry after 5s`,
+/// `retry-after: 5`, or `retry-after=5`. First digit run after the marker.
+fn retry_after_seconds(body: &str) -> Option<f64> {
+    let lower = body.to_lowercase();
+    for marker in ["reset after", "retry after", "retry-after"] {
+        if let Some(pos) = lower.find(marker) {
+            let rest = &lower[pos + marker.len()..];
+            let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '=');
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                if let Ok(n) = digits.parse::<u64>() {
+                    return Some(n as f64);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Python json.loads, error text mapped for common serde_json failures.
 /// Exotic positions (unterminated string start, EOF in container) are
 /// best-effort; NaN/Infinity literals Python accepts cannot be held in
@@ -553,11 +572,18 @@ impl OpenAiCompatProvider {
         }
     }
 
-    fn pause_or_raise(&self, attempt: i64, message: String) -> Result<(), ProviderError> {
+    fn pause_or_raise(
+        &self,
+        attempt: i64,
+        message: String,
+        min_wait: f64,
+    ) -> Result<(), ProviderError> {
         if attempt > self.retries {
             return Err(ProviderError(message));
         }
-        let delay = self.retry_delay * attempt as f64;
+        let delay = (self.retry_delay * attempt as f64)
+            .max(min_wait)
+            .min(120.0);
         if delay > 0.0 {
             std::thread::sleep(Duration::from_secs_f64(delay));
         }
@@ -641,6 +667,7 @@ impl Provider for OpenAiCompatProvider {
                             "gagal menghubungi provider di {}: {detail}",
                             self.base_url
                         ),
+                        0.0,
                     )?;
                     continue;
                 }
@@ -659,12 +686,14 @@ impl Provider for OpenAiCompatProvider {
                 )));
             }
             if status == 429 || status >= 500 {
+                let wait = retry_after_seconds(&response_body).unwrap_or(0.0);
                 self.pause_or_raise(
                     attempt,
                     format!(
                         "provider HTTP {status} setelah {attempt} percobaan: {}",
                         short_body(&response_body)
                     ),
+                    wait,
                 )?;
                 continue;
             }
@@ -690,17 +719,18 @@ impl Provider for OpenAiCompatProvider {
                     self.pause_or_raise(
                         attempt,
                         format!("respons provider tidak valid: {exc}"),
+                        0.0,
                     )?;
                     continue;
                 }
             };
             let Some(text) = content.as_str() else {
-                self.pause_or_raise(attempt, "respons provider kosong".to_string())?;
+                self.pause_or_raise(attempt, "respons provider kosong".to_string(), 0.0)?;
                 continue;
             };
             let stripped = py_strip(text);
             if stripped.is_empty() {
-                self.pause_or_raise(attempt, "respons provider kosong".to_string())?;
+                self.pause_or_raise(attempt, "respons provider kosong".to_string(), 0.0)?;
                 continue;
             }
             return Ok(stripped.to_string());
@@ -964,6 +994,25 @@ mod tests {
             (200, "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}".into()),
         ]);
         let p = OpenAiCompatProvider::with_options("m", &url, None, 5.0, 1, 0.0);
+        assert_eq!(p.translate("hi", "en", "id", false).unwrap(), "ok");
+        assert_eq!(handle.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn retry_after_seconds_parses() {
+        let body = "{\"error\":{\"message\":\"[.../deepseek/deepseek-v4.1-flash-ultrafast] [429]: {\\\"success\\\":false,\\\"message\\\":\\\"rate limit exceeded: 30 requests per minute\\\" (reset after 11s)\"}}";
+        assert_eq!(retry_after_seconds(body), Some(11.0));
+        assert_eq!(retry_after_seconds("Retry-After: 5"), Some(5.0));
+        assert_eq!(retry_after_seconds("no info"), None);
+    }
+
+    #[test]
+    fn openai_retry_after_reset_then_ok() {
+        let (url, handle) = serve(vec![
+            (503, "rate limit exceeded (reset after 1s)".into()),
+            (200, "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}".into()),
+        ]);
+        let p = OpenAiCompatProvider::with_options("m1", &url, None, 5.0, 1, 0.0);
         assert_eq!(p.translate("hi", "en", "id", false).unwrap(), "ok");
         assert_eq!(handle.join().unwrap().len(), 2);
     }
