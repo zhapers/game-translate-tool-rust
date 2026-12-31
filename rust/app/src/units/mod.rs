@@ -277,6 +277,8 @@ fn opts_for(cmd: &str) -> Vec<Opt> {
             },
             val("--source-lang"),
             val("--target-lang"),
+            val("--instruction"),
+            val("--instruction-file"),
             flag("--force"),
             flag("--dry-run"),
             json_flag,
@@ -307,6 +309,8 @@ fn opts_for(cmd: &str) -> Vec<Opt> {
             val("--api-key-env"),
             val("--source-lang"),
             val("--target-lang"),
+            val("--instruction"),
+            val("--instruction-file"),
             Opt {
                 long: "--max-rpm",
                 short: None,
@@ -721,6 +725,23 @@ fn fail(json_mode: bool, message: &str, code: u8) -> ExitCode {
 
 fn fail_err(json_mode: bool, e: &GtError) -> ExitCode {
     fail(json_mode, &e.0, 2)
+}
+
+/// Extra prompt instruction from `--instruction-file` then `--instruction`,
+/// joined with a newline. Empty when neither is given.
+fn read_extra_instruction(p: &Parsed) -> Result<String, GtError> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(path) = p.get("--instruction-file") {
+        parts.push(pycompat::read_text_utf8(Path::new(path))?);
+    }
+    if let Some(text) = p.get("--instruction") {
+        parts.push(text.to_string());
+    }
+    let joined = parts.join("\n");
+    if joined.chars().count() > 4000 {
+        return Err(GtError::new("instruksi maksimal 4000 karakter"));
+    }
+    Ok(joined)
 }
 
 fn print_json(value: &Value) {
@@ -1142,6 +1163,10 @@ fn cmd_translate(p: &Parsed) -> ExitCode {
         )
     };
     let api_key = env_key(p);
+    let instruction = match read_extra_instruction(p) {
+        Ok(text) => text,
+        Err(e) => return fail_err(p.json(), &e),
+    };
     let mut provider = match providers::make_provider(
         provider_name,
         model,
@@ -1152,6 +1177,9 @@ fn cmd_translate(p: &Parsed) -> ExitCode {
         Ok(pr) => pr,
         Err(e) => return fail_err(p.json(), &e),
     };
+    if !instruction.is_empty() {
+        provider.set_extra_instruction(&instruction);
+    }
     let json_mode = p.json();
     let mut progress = |done: usize, total: usize, rejected: usize| {
         if total > 0 && !json_mode {
@@ -1289,6 +1317,10 @@ fn cmd_ai_translate(p: &Parsed) -> ExitCode {
         Ok(items) => items,
         Err(e) => return fail_err(p.json(), &e),
     };
+    let instruction = match read_extra_instruction(p) {
+        Ok(text) => text,
+        Err(e) => return fail_err(p.json(), &e),
+    };
     let key = env_key(p);
     let provider = match providers::make_provider(
         "openai",
@@ -1300,6 +1332,9 @@ fn cmd_ai_translate(p: &Parsed) -> ExitCode {
         Ok(pr) => pr,
         Err(e) => return fail_err(p.json(), &e),
     };
+    if !instruction.is_empty() {
+        provider.set_extra_instruction(&instruction);
+    }
     if let Some(max_rpm) = p
         .get("--max-rpm")
         .and_then(py_int)
@@ -1335,6 +1370,9 @@ fn cmd_ai_translate(p: &Parsed) -> ExitCode {
         });
         if let Some(rpm) = learned_rpm {
             out["max_rpm"] = json!(rpm);
+        }
+        if !instruction.trim().is_empty() {
+            out["instruction"] = json!(instruction);
         }
         print_json(&out);
         if !errors.is_empty() {
@@ -1474,4 +1512,50 @@ fn cmd_build_archives(p: &Parsed) -> ExitCode {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(opts: &[(&str, &str)]) -> Parsed {
+        Parsed {
+            pos: Vec::new(),
+            opts: opts
+                .iter()
+                .map(|(k, v)| (k.to_string(), Some(v.to_string())))
+                .collect(),
+            order: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn extra_instruction_sources_and_limit() {
+        assert_eq!(read_extra_instruction(&parsed(&[])).unwrap(), "");
+        assert_eq!(
+            read_extra_instruction(&parsed(&[("--instruction", "Santai.")])).unwrap(),
+            "Santai."
+        );
+        let path = std::env::temp_dir().join("gtrans-test-instruction.txt");
+        std::fs::write(&path, "File dulu.\n").unwrap();
+        let p = parsed(&[
+            ("--instruction-file", path.to_str().unwrap()),
+            ("--instruction", "Flag kemudian."),
+        ]);
+        assert_eq!(
+            read_extra_instruction(&p).unwrap(),
+            "File dulu.\n\nFlag kemudian."
+        );
+        let _ = std::fs::remove_file(&path);
+        let too_long = "x".repeat(4001);
+        let err = read_extra_instruction(&parsed(&[("--instruction", &too_long)])).unwrap_err();
+        assert_eq!(err.0, "instruksi maksimal 4000 karakter");
+        let ok = "x".repeat(4000);
+        assert_eq!(
+            read_extra_instruction(&parsed(&[("--instruction", &ok)])).unwrap(),
+            ok
+        );
+        let missing = parsed(&[("--instruction-file", "no-such-file-instruction.txt")]);
+        assert!(read_extra_instruction(&missing).is_err());
+    }
 }

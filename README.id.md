@@ -83,6 +83,20 @@ Provider `ollama` khusus sudah dihapus; pakai `--provider openai` dengan
 `--base-url http://localhost:11434/v1`. Alias provider: `openai`,
 `openai-compatible`, `openrouter`, `groq`.
 
+Instruksi tambahan: `translate` dan `ai-translate` menerima
+`--instruction "<teks>"` atau `--instruction-file <path>` (maksimal 4000
+karakter). Teks disisipkan ke prompt AI setelah instruksi dasar dan sebelum
+aturan placeholder strict. Keduanya bisa digabung (file dulu, lalu
+`--instruction`). Kosong atau tidak diisi berarti prompt tidak berubah:
+
+```sh
+gtrans ai-translate request.json --base-url https://api.openai.com/v1 \
+  --model gpt-4o-mini --instruction "Pakai istilah menu game santai" --json
+gtrans translate work/project.po --provider openai \
+  --base-url http://localhost:11434/v1 --model llama3.1 \
+  --instruction-file prompt-extra.txt --json
+```
+
 ## 🧩 Format yang didukung
 
 | Format | Game / engine | Tulis kembali |

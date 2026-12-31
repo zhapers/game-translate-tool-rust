@@ -46,7 +46,26 @@ comes from the env var named by `--api-key-env` (default `GTRANS_API_KEY`),
 never argv/logs. The old `ollama` provider is removed (`provider tidak
 dikenal: ollama`). `ai-provider` lists models (`GET {base-url}/models`);
 `ai-translate` takes `{"items":[{"uid","source"}]}` JSON and returns
-`results` + `errors`.
+`results` + `errors`. `ai-translate` echoes `"instruction"` in `--json`
+output only when one was given.
+
+## Prompt instruction flags
+
+`translate` and `ai-translate` accept:
+
+- `--instruction <str>` — extra free-text instruction appended to the prompt.
+- `--instruction-file <path>` — UTF-8 file with the instruction (for long text).
+
+Both may be given: file text first, then `--instruction`, joined by a newline.
+Combined length is capped at 4000 characters (`instruksi maksimal 4000
+karakter`). Omitted/empty leaves the prompt byte-for-byte unchanged. The text
+is inserted after "Produce only the ... without any additional explanations or
+commentary." and before the strict placeholder rule:
+
+```sh
+gtrans ai-translate request.json --base-url https://api.openai.com/v1 \
+  --model gpt-4o-mini --instruction "Pakai istilah menu game santai" --json
+```
 
 ## Safety rules
 

@@ -136,3 +136,19 @@ documented. Any delta consumer that emits `fuzzy` must send a JSON boolean.
 Provider error texts are new (`API key ditolak (HTTP 401): ...`, `model
 '...' tidak ditemukan di provider (HTTP 404): ...`); recorded replay cases
 for the old ollama provider no longer apply.
+
+### Extra prompt instruction (`--instruction`, `--instruction-file`)
+
+`translate` and `ai-translate` accept an optional free-text extra instruction
+(max 4000 characters; `--instruction-file` is read as UTF-8 and joined with
+`--instruction` by a newline). `OpenAiCompatProvider` stores it in
+`Arc<Mutex<String>>` (trait methods `set_extra_instruction` /
+`extra_instruction`, plus inherent methods with the same names) and
+`build_prompt_with_extra` inserts it after "Produce only the ...
+without any additional explanations or commentary." and before the strict
+placeholder rule. When the instruction is empty or whitespace, the result is
+byte-for-byte identical to `build_prompt`, so default behavior is unchanged.
+`build_prompt` itself is unchanged. `ai-translate --json` includes
+`"instruction"` only when the instruction is non-empty. `help_text::TRANSLATE`
+is extended with two option lines for these flags (the earlier
+"left untouched" note applies only to `--api-key-env`).

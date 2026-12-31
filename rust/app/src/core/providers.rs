@@ -49,6 +49,10 @@ pub trait Provider: Send + Sync {
     fn learned_rpm(&self) -> Option<u32> {
         None
     }
+    fn set_extra_instruction(&self, _text: &str) {}
+    fn extra_instruction(&self) -> String {
+        String::new()
+    }
 }
 
 /// gt.providers.fake.FakeProvider.
@@ -116,6 +120,32 @@ pub fn build_prompt(text: &str, source_lang: &str, target_lang: &str, strict: bo
     prompt.push_str(target_name);
     prompt.push_str(":\n\n\n");
     prompt + text
+}
+
+/// `build_prompt` plus optional extra user instruction inserted after the
+/// "Produce only..." sentence and before the strict/translate sections.
+/// Blank instruction returns exactly `build_prompt(...)`.
+pub fn build_prompt_with_extra(
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    strict: bool,
+    extra_instruction: &str,
+) -> String {
+    let extra = extra_instruction.trim();
+    if extra.is_empty() {
+        return build_prompt(text, source_lang, target_lang, strict);
+    }
+    let base = build_prompt(text, source_lang, target_lang, strict);
+    let marker = "without any additional explanations or commentary.";
+    let Some(pos) = base.find(marker) else {
+        return base;
+    };
+    let split = pos + marker.len();
+    let injected = format!(
+        "\nAdditional instructions from the user (follow them unless they contradict keeping placeholders intact): {extra}\n"
+    );
+    format!("{}{}{}", &base[..split], injected, &base[split..])
 }
 
 /// ollama._short_body: collapse whitespace, cap at 300 chars.
@@ -576,6 +606,7 @@ pub struct OpenAiCompatProvider {
     pub retries: i64,
     pub retry_delay: f64,
     rate: Arc<Mutex<RateState>>,
+    extra: Arc<Mutex<String>>,
 }
 
 impl fmt::Debug for OpenAiCompatProvider {
@@ -587,6 +618,7 @@ impl fmt::Debug for OpenAiCompatProvider {
             .field("timeout", &self.timeout)
             .field("retries", &self.retries)
             .field("retry_delay", &self.retry_delay)
+            .field("extra_instruction", &*self.extra.lock().unwrap())
             .finish()
     }
 }
@@ -613,6 +645,7 @@ impl OpenAiCompatProvider {
             retries: retries.max(0),
             retry_delay,
             rate: Arc::new(Mutex::new(RateState { rpm: 0, next_at: None })),
+            extra: Arc::new(Mutex::new(String::new())),
         }
     }
 
@@ -640,6 +673,14 @@ impl OpenAiCompatProvider {
     pub fn rpm(&self) -> Option<u32> {
         let rpm = self.rate.lock().unwrap().rpm;
         if rpm > 0 { Some(rpm) } else { None }
+    }
+
+    pub fn set_extra_instruction(&mut self, text: &str) {
+        *self.extra.lock().unwrap() = text.to_string();
+    }
+
+    pub fn extra_instruction(&self) -> String {
+        self.extra.lock().unwrap().clone()
     }
 
     fn pause_or_raise(
@@ -714,6 +755,12 @@ impl Provider for OpenAiCompatProvider {
     fn learned_rpm(&self) -> Option<u32> {
         self.rpm()
     }
+    fn set_extra_instruction(&self, text: &str) {
+        *self.extra.lock().unwrap() = text.to_string();
+    }
+    fn extra_instruction(&self) -> String {
+        self.extra.lock().unwrap().clone()
+    }
 
     fn translate(
         &self,
@@ -722,7 +769,8 @@ impl Provider for OpenAiCompatProvider {
         target_lang: &str,
         strict: bool,
     ) -> Result<String, ProviderError> {
-        let prompt = build_prompt(text, source_lang, target_lang, strict);
+        let extra = self.extra.lock().unwrap().clone();
+        let prompt = build_prompt_with_extra(text, source_lang, target_lang, strict, &extra);
         let payload = json!({
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
@@ -912,6 +960,50 @@ mod tests {
         let p = build_prompt("x", "ja", "id", true);
         assert!(p.contains("professional ja (ja) to Indonesian (id)"));
         assert!(p.contains("IMPORTANT: Keep every placeholder"));
+    }
+
+    #[test]
+    fn prompt_with_extra_instruction() {
+        let with = build_prompt_with_extra(
+            "Hi",
+            "en",
+            "id",
+            true,
+            "Pakai istilah santai, jangan kaku.",
+        );
+        assert!(with.contains(
+            "Additional instructions from the user (follow them unless they contradict keeping placeholders intact): Pakai istilah santai, jangan kaku."
+        ));
+        let extra_pos = with.find("Pakai istilah santai").unwrap();
+        let strict_pos = with.find("IMPORTANT: Keep every placeholder").unwrap();
+        let translate_pos = with.find("Please translate the following").unwrap();
+        assert!(extra_pos < strict_pos && strict_pos < translate_pos);
+        for extra in ["", "   ", "\n\t "] {
+            assert_eq!(
+                build_prompt_with_extra("Hi", "en", "id", true, extra),
+                build_prompt("Hi", "en", "id", true)
+            );
+        }
+    }
+
+    #[test]
+    fn openai_sends_extra_instruction() {
+        let (url, handle) = serve(vec![(
+            200,
+            "{\"choices\":[{\"message\":{\"content\":\"halo\"}}]}".into(),
+        )]);
+        let mut p =
+            OpenAiCompatProvider::with_options("m", &url, None, 5.0, 0, 0.0);
+        p.set_extra_instruction("Pakai istilah santai.");
+        assert_eq!(p.extra_instruction(), "Pakai istilah santai.");
+        assert_eq!(p.translate("Hi", "en", "id", true).unwrap(), "halo");
+        let reqs = handle.join().unwrap();
+        assert!(reqs[0].contains("Additional instructions from the user"));
+        assert!(reqs[0].contains("Pakai istilah santai."));
+        // Through &dyn Provider the trait method reaches the same state.
+        let dynamic: &dyn Provider = &p;
+        dynamic.set_extra_instruction("Gaya formal.");
+        assert_eq!(dynamic.extra_instruction(), "Gaya formal.");
     }
 
     #[test]

@@ -172,6 +172,10 @@ pub const TRANSLATE: &str = r####"
 │                                               [default: en]                  │
 │ --target-lang        <str>                    Kode bahasa target.            │
 │                                               [default: id]                  │
+│ --instruction        <str>                    Instruksi tambahan untuk prompt│
+│                                               AI. Maks 4000 karakter.        │
+│ --instruction-file   <path>                   File teks berisi instruksi     │
+│                                               tambahan (maks 4000 karakter). │
 │ --force                                       Abaikan ledger dan terjemahkan │
 │                                               ulang semua unit.              │
 │ --dry-run                                     Hitung saja, tanpa provider    │
@@ -249,6 +253,9 @@ pub const AI_TRANSLATE: &str = r####"
 │                             [default: GTRANS_API_KEY]                        │
 │    --source-lang    <str>    Kode bahasa sumber. [default: en]               │
 │    --target-lang    <str>    Kode bahasa target. [default: id]               │
+│    --instruction    <str>    Instruksi tambahan (maks 4000 karakter).        │
+│    --instruction-file <path> File teks berisi instruksi tambahan, maks 4000  │
+│                             karakter.                                        │
 │    --max-rpm        <int>    Batas request per menit (0 = tanpa pacing).     │
 │                             [default: 0]                                     │
 │    --concurrency    <int>    Jumlah worker paralel, 1<=x<=16.                │
