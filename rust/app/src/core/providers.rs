@@ -6,7 +6,8 @@
 //! a Rust String, and `strict` is a typed bool.
 
 use std::fmt;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -44,6 +45,10 @@ pub trait Provider: Send + Sync {
         strict: bool,
     ) -> Result<String, ProviderError>;
     fn aclose(&self) {}
+    fn set_max_rpm(&self, _rpm: u32) {}
+    fn learned_rpm(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// gt.providers.fake.FakeProvider.
@@ -128,6 +133,36 @@ fn short_body(body: &str) -> String {
     } else {
         collapsed
     }
+}
+
+/// Parse "<N> requests per minute" (case-insensitive) into N.
+fn rate_limit_rpm(body: &str) -> Option<u32> {
+    let lower = body.to_lowercase();
+    let pos = lower.find("requests per minute")?;
+    let bytes = lower.as_bytes();
+    let mut i = pos;
+    while i > 0 && bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    let end = i;
+    while i > 0 && bytes[i - 1].is_ascii_digit() {
+        i -= 1;
+    }
+    if i == end {
+        return None;
+    }
+    let n: u32 = lower[i..end].parse().ok()?;
+    if (1..=100_000).contains(&n) {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+fn is_rate_limit(status: u16, body: &str) -> bool {
+    status == 429
+        || body.to_lowercase().contains("rate limit")
+        || rate_limit_rpm(body).is_some()
 }
 
 /// Extract a server hint like `reset after 11s`, `retry after 5s`,
@@ -522,6 +557,13 @@ pub(crate) fn py_truthy(v: &Value) -> bool {
 }
 
 
+/// Requests-per-minute pacing shared across clones of one provider.
+#[derive(Debug)]
+struct RateState {
+    rpm: u32,
+    next_at: Option<Instant>,
+}
+
 /// OpenAI-compatible chat provider (OpenAI, OpenRouter, Groq, local
 /// Ollama/9Router via /v1). HTTPS via ureq + rustls; API key comes from an
 /// env var and is never logged.
@@ -533,6 +575,7 @@ pub struct OpenAiCompatProvider {
     pub timeout: f64,
     pub retries: i64,
     pub retry_delay: f64,
+    rate: Arc<Mutex<RateState>>,
 }
 
 impl fmt::Debug for OpenAiCompatProvider {
@@ -569,7 +612,34 @@ impl OpenAiCompatProvider {
             timeout,
             retries: retries.max(0),
             retry_delay,
+            rate: Arc::new(Mutex::new(RateState { rpm: 0, next_at: None })),
         }
+    }
+
+    /// Space requests to `rpm` per minute (one-request margin). Lock is
+    /// held during sleep so concurrent workers queue in order.
+    fn pace(&self) {
+        let mut state = self.rate.lock().unwrap();
+        if state.rpm == 0 {
+            return;
+        }
+        let interval = 60.0 / ((state.rpm as f64 - 1.0).max(1.0));
+        let now = Instant::now();
+        if let Some(next_at) = state.next_at {
+            if next_at > now {
+                std::thread::sleep(next_at - now);
+            }
+        }
+        state.next_at = Some(Instant::now() + Duration::from_secs_f64(interval));
+    }
+
+    pub fn set_rpm(&self, rpm: u32) {
+        self.rate.lock().unwrap().rpm = rpm;
+    }
+
+    pub fn rpm(&self) -> Option<u32> {
+        let rpm = self.rate.lock().unwrap().rpm;
+        if rpm > 0 { Some(rpm) } else { None }
     }
 
     fn pause_or_raise(
@@ -638,6 +708,12 @@ impl Provider for OpenAiCompatProvider {
     fn max_source_chars(&self) -> usize {
         0
     }
+    fn set_max_rpm(&self, rpm: u32) {
+        self.set_rpm(rpm);
+    }
+    fn learned_rpm(&self) -> Option<u32> {
+        self.rpm()
+    }
 
     fn translate(
         &self,
@@ -658,6 +734,7 @@ impl Provider for OpenAiCompatProvider {
         let mut attempt: i64 = 0;
         loop {
             attempt += 1;
+            self.pace();
             let (status, response_body) = match self.send_post(&body) {
                 Ok(pair) => pair,
                 Err(detail) => {
@@ -687,14 +764,21 @@ impl Provider for OpenAiCompatProvider {
             }
             if status == 429 || status >= 500 {
                 let wait = retry_after_seconds(&response_body).unwrap_or(0.0);
-                self.pause_or_raise(
-                    attempt,
-                    format!(
+                if let Some(rpm) = rate_limit_rpm(&response_body) {
+                    self.set_rpm(rpm);
+                }
+                let rate = is_rate_limit(status, &response_body);
+                let max_attempts = if rate { self.retries.max(6) } else { self.retries };
+                if attempt > max_attempts {
+                    return Err(ProviderError(format!(
                         "provider HTTP {status} setelah {attempt} percobaan: {}",
                         short_body(&response_body)
-                    ),
-                    wait,
-                )?;
+                    )));
+                }
+                let delay = (self.retry_delay * attempt as f64).max(wait).min(120.0);
+                if delay > 0.0 {
+                    std::thread::sleep(Duration::from_secs_f64(delay));
+                }
                 continue;
             }
             if status >= 400 {
@@ -1004,6 +1088,28 @@ mod tests {
         assert_eq!(retry_after_seconds(body), Some(11.0));
         assert_eq!(retry_after_seconds("Retry-After: 5"), Some(5.0));
         assert_eq!(retry_after_seconds("no info"), None);
+    }
+
+    #[test]
+    fn rate_limit_rpm_parses() {
+        let body = "{\"error\":{\"message\":\"[.../deepseek/deepseek-v4.1-flash-ultrafast] [429]: {\\\"success\\\":false,\\\"message\\\":\\\"rate limit exceeded: 30 requests per minute\\\"} (reset after 8s)\"}}";
+        assert_eq!(rate_limit_rpm(body), Some(30));
+        assert_eq!(rate_limit_rpm("no limit"), None);
+    }
+
+    #[test]
+    fn openai_rate_limit_retries_past_retries() {
+        let (url, handle) = serve(vec![
+            (
+                503,
+                "rate limit exceeded: 30 requests per minute (reset after 1s)".into(),
+            ),
+            (200, "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}".into()),
+        ]);
+        let p = OpenAiCompatProvider::with_options("m1", &url, None, 5.0, 0, 0.0);
+        assert_eq!(p.translate("hi", "en", "id", false).unwrap(), "ok");
+        assert_eq!(handle.join().unwrap().len(), 2);
+        assert_eq!(p.rpm(), Some(30));
     }
 
     #[test]

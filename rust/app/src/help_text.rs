@@ -249,6 +249,8 @@ pub const AI_TRANSLATE: &str = r####"
 │                             [default: GTRANS_API_KEY]                        │
 │    --source-lang    <str>    Kode bahasa sumber. [default: en]               │
 │    --target-lang    <str>    Kode bahasa target. [default: id]               │
+│    --max-rpm        <int>    Batas request per menit (0 = tanpa pacing).     │
+│                             [default: 0]                                     │
 │    --concurrency    <int>    Jumlah worker paralel, 1<=x<=16.                │
 │                             [default: 2]                                     │
 │    --timeout        <float>  Batas waktu permintaan (detik), x>=10.0.        │

@@ -308,6 +308,12 @@ fn opts_for(cmd: &str) -> Vec<Opt> {
             val("--source-lang"),
             val("--target-lang"),
             Opt {
+                long: "--max-rpm",
+                short: None,
+                kind: OptKind::IntRange(0, None, "x>=0"),
+                required: false,
+            },
+            Opt {
                 long: "--concurrency",
                 short: None,
                 kind: OptKind::IntRange(1, Some(16), "1<=x<=16"),
@@ -1294,6 +1300,13 @@ fn cmd_ai_translate(p: &Parsed) -> ExitCode {
         Ok(pr) => pr,
         Err(e) => return fail_err(p.json(), &e),
     };
+    if let Some(max_rpm) = p
+        .get("--max-rpm")
+        .and_then(py_int)
+        .filter(|n| *n > 0)
+    {
+        provider.set_max_rpm(max_rpm as u32);
+    }
     let (results, errors) = match translate::translate_items(
         &*provider,
         &items,
@@ -1305,8 +1318,9 @@ fn cmd_ai_translate(p: &Parsed) -> ExitCode {
         Ok(pair) => pair,
         Err(e) => return fail_err(p.json(), &e),
     };
+    let learned_rpm = provider.learned_rpm();
     if p.json() {
-        print_json(&json!({
+        let mut out = json!({
             "state": if errors.is_empty() { "ready" } else { "error" },
             "results": results.iter().map(|r| json!({
                 "uid": r.uid,
@@ -1318,7 +1332,11 @@ fn cmd_ai_translate(p: &Parsed) -> ExitCode {
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "errors": errors,
-        }));
+        });
+        if let Some(rpm) = learned_rpm {
+            out["max_rpm"] = json!(rpm);
+        }
+        print_json(&out);
         if !errors.is_empty() {
             return ExitCode::from(2);
         }
