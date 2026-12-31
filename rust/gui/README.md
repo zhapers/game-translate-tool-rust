@@ -55,7 +55,10 @@ as `src-tauri/icons/icon.png.b64` text, decoded before build (see AGENTS.md).
 
 `ai-provider.json` in the portable folder (beside the exe) stores the AI Base
 URL, model, and API key (encrypted with DPAPI on Windows). Do not share or
-commit this file. Created from Settings -> AI Provider in the GUI.
+commit this file. Created from Provider AI in the GUI.
+
+Icons: UIcons Solid Rounded oleh Flaticon (https://www.flaticon.com/uicons),
+dibundel lokal, lisensi Flaticon Free License.
 
 AI translate: one click on Translate runs on the rows currently shown by the
 active category/filter. Results are drafts saved to `work/ai-drafts.json` (never

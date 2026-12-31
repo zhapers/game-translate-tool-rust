@@ -100,7 +100,7 @@ function parseView(text, viewPath){
   const po = rawPo ? (isAbs(rawPo) ? rawPo : joinPath(dirOf(viewPath), rawPo)) : null;
   return {viewPath, doc, rows, po, locale: doc.locale || "id",
     hash: /^[0-9a-fA-F]{64}$/.test(doc.po_sha256 || "") ? doc.po_sha256.toLowerCase() : null,
-    filter: "all", search: "", category: "All", selectedUid: rows[0]?.uid || null,
+    filter: "all", search: "", category: "Semua", selectedUid: rows[0]?.uid || null,
     layout: "focus", drawer: false, detail: true, pending: null, pendingInvalid: false,
     status: {kind:"info", text:""}, filtered: rows};
 }
@@ -128,14 +128,14 @@ function categories(tab){
     if (r.status === "translated" || r.status === "fuzzy") e.done++;
   }
   const order = ["Description","Dialog","Tutorial & help","Quest","Item","Character","Location","Stats & perks","Menu & UI","System","Other"];
-  return [{name:"All", total:tab.rows.length, done:tab.rows.filter(r=>r.status==="translated"||r.status==="fuzzy").length},
+  return [{name:"Semua", total:tab.rows.length, done:tab.rows.filter(r=>r.status==="translated"||r.status==="fuzzy").length},
           ...order.filter((n)=>map.has(n)).map((n)=>map.get(n))];
 }
 function applyFilter(tab){
   const q = tab.search.trim().toLowerCase();
   tab.filtered = tab.rows.filter((r) =>
     (tab.filter === "all" || r.status === tab.filter) &&
-    (tab.category === "All" || categoryOf(r.uid) === tab.category) &&
+    (tab.category === "Semua" || categoryOf(r.uid) === tab.category) &&
     (!q || r.source.toLowerCase().includes(q) || r.target.toLowerCase().includes(q) || r.uid.toLowerCase().includes(q)));
   if (!tab.filtered.some((r) => r.uid === tab.selectedUid)) tab.selectedUid = tab.filtered[0]?.uid || null;
 }
@@ -289,7 +289,7 @@ async function reloadLatestPo(tab){
       await invoke("move_path", {from:editsDir, to:backup});
     }
     await invoke("move_path", {from:tmpView, to:tab.viewPath});
-    Object.assign(tab, fresh, {filter:"all", search:"", category:"All", pending:null, pendingInvalid:false});
+    Object.assign(tab, fresh, {filter:"all", search:"", category:"Semua", pending:null, pendingInvalid:false});
     tab.backupPath = backup;
     await loadAiDrafts(tab);
     applyFilter(tab);
@@ -375,12 +375,12 @@ function showImportReport(report, res){
         <h2 id="ov-title">Hasil impor proyek</h2>
         <p class="sub">Laporan operasi impor folder game</p>
       </div>
-      <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><i class="fi fi-sr-cross" aria-hidden="true"></i></button>
     </div>
     <div class="card-body">
       <div class="rep-head">
         <span class="rep-badge ${ready ? "ok" : "bad"}"><span class="dot"></span>${ready ? "Berhasil" : "Gagal"}</span>
-        <span class="muted small">status: <code>${esc(report.state)}</code></span>
+        <span class="muted small">Status: <code>${esc(report.state)}</code></span>
       </div>
       ${reportStats([["Proyek", fmt(projects.length)], ["File dilewati", fmt(skipped.length)],
         ["Error", fmt(errors.length)], ["Batas tercapai", fmt(limits.length)]])}
@@ -391,7 +391,7 @@ function showImportReport(report, res){
       ${reportList("File dilewati", skipped, "warn")}
       ${limits.length ? reportList("Batas tercapai", limits.map((l) => (typeof l === "string" ? {path:l, reason:""} : {path: l.reason || JSON.stringify(l), reason:""})), "warn") : ""}
       ${stderr ? `<div class="rep-section"><h3>Detail engine</h3><pre class="rep-pre">${esc(stderr)}</pre></div>` : ""}
-      <p class="rep-guide"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg><span>${esc(guide)}</span></p>
+      <p class="rep-guide"><i class="fi fi-sr-info" aria-hidden="true"></i><span>${esc(guide)}</span></p>
     </div>
     <div class="card-foot">
       <button id="ov-cancel" type="button" data-close>Tutup</button>
@@ -446,10 +446,10 @@ function showScanConfirm(folder, work, report, res){
         <h2 id="ov-title">${incomplete ? "Pemindaian berhenti sebelum selesai" : "Pilih file untuk diterjemahkan"}</h2>
         <p class="sub" id="scan-summary">${renderSummary()}</p>
       </div>
-      <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><i class="fi fi-sr-cross" aria-hidden="true"></i></button>
     </div>
     <div class="card-body">
-      <p class="guide ${incomplete ? "warn" : ""}"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg><span>${esc(guide)}</span></p>
+      <p class="guide ${incomplete ? "warn" : ""}"><i class="fi fi-sr-info" aria-hidden="true"></i><span>${esc(guide)}</span></p>
       <div class="scan-table" id="scan-list" role="table" aria-label="Kandidat file teks">
         <div class="scan-head" role="row"><span role="columnheader">File</span><span role="columnheader">Adapter</span><span role="columnheader" class="num">Entri</span><span role="columnheader">Status</span></div>
         <div class="scan-body" role="rowgroup">${renderList()}</div>
@@ -518,40 +518,43 @@ async function buildArchives(tab){
     const res = await runEngine(["build-archives", workspace, "--out", out], null, 900);
     let report = {};
     try{ report = JSON.parse(res.stdout); }catch(_){}
-    const archives = report.archives || [], warnings = report.warnings || [], errors = report.errors || [];
-    const ok = res.code === 0 && report.state !== "failed" && !errors.length;
-    const stateLabel = report.state || String(res.code);
-    const guide = ok
-      ? "Archive selesai dibuat. Salin hasil ke folder game setelah mencadangkan file lama."
-      : "Archive gagal dibuat lengkap. Periksa error di bawah, lalu ulangi setelah sumbernya diperbaiki.";
-    showOverlay(`<div class="card modal-report" role="dialog" aria-modal="true" aria-labelledby="ov-title">
+    showOverlay(archiveReportHtml(out, report, res));
+  }catch(e){ hideOverlay(); setStatus("failed", String(e.message || e)); }
+  finally{ state.busy = false; render(); }
+}
+function archiveReportHtml(out, report, res){
+  const archives = report.archives || [], warnings = report.warnings || [], errors = report.errors || [];
+  const ok = res.code === 0 && report.state !== "failed" && !errors.length;
+  const stateLabel = report.state || String(res.code);
+  const guide = ok
+    ? "Archive selesai dibuat. Salin hasil ke folder game setelah mencadangkan file lama."
+    : "Archive gagal dibuat lengkap. Periksa error di bawah, lalu ulangi setelah sumbernya diperbaiki.";
+  return `<div class="card modal-report" role="dialog" aria-modal="true" aria-labelledby="ov-title">
       <div class="card-head">
         <div class="titles">
           <h2 id="ov-title">Hasil build archive</h2>
           <p class="sub">${esc(out)}</p>
         </div>
-        <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><i class="fi fi-sr-cross" aria-hidden="true"></i></button>
       </div>
       <div class="card-body">
         <div class="rep-head">
           <span class="rep-badge ${ok ? "ok" : "bad"}"><span class="dot"></span>${ok ? "Berhasil" : "Gagal"}</span>
-          <span class="muted small">status: <code>${esc(stateLabel)}</code></span>
+          <span class="muted small">Status: <code>${esc(stateLabel)}</code></span>
         </div>
         ${reportStats([["Archive", fmt(archives.length)], ["Peringatan", fmt(warnings.length)], ["Error", fmt(errors.length)]])}
         ${archives.length ? `<div class="rep-section"><h3>Archive dibuat <span class="count">${archives.length}</span></h3>
           <ul class="rep-list">${archives.map((a) =>
-            `<li class="ok"><span class="p">${esc(a.path)}</span><span class="r">${esc(a.format || "")} · ${fmt(a.members)} member</span></li>`).join("")}</ul></div>` : ""}
+            `<li class="ok"><span class="p">${esc(a.path)}</span><span class="r">${esc(a.format || "")} · ${fmt(a.members)} entri</span></li>`).join("")}</ul></div>` : ""}
         ${reportList("Error", errors.map((w) => (typeof w === "string" ? {path:w, reason:""} : {path: w.path || "", reason: w.reason || JSON.stringify(w)})), "bad")}
         ${reportList("Peringatan", warnings.map((w) => (typeof w === "string" ? {path:w, reason:""} : {path: w.path || "", reason: w.reason || JSON.stringify(w)})), "warn")}
-        <p class="rep-guide"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg><span>${esc(guide)}</span></p>
+        <p class="rep-guide"><i class="fi fi-sr-info" aria-hidden="true"></i><span>${esc(guide)}</span></p>
         <p class="muted small note">Hanya rebuild ZIP/Unreal penuh. Tanpa dukungan Oodle, encrypted, signed, IoStore, atau BA2.</p>
       </div>
       <div class="card-foot">
         <span class="grow"></span>
         <button id="ov-cancel" class="primary" type="button" data-close>Tutup</button>
-      </div></div>`);
-  }catch(e){ hideOverlay(); setStatus("failed", String(e.message || e)); }
-  finally{ state.busy = false; render(); }
+      </div></div>`;
 }
 
 /* ---------- overlay ---------- */
@@ -969,10 +972,10 @@ function showSettings(){
   showOverlay(`<div class="card modal-settings" role="dialog" aria-modal="true" aria-labelledby="ov-title">
     <div class="card-head">
       <div class="titles">
-        <h2 id="ov-title">Pengaturan AI Provider</h2>
-        <p class="sub">Ikuti langkah 1-4. Pengaturan dipakai untuk Terjemahkan AI.</p>
+        <h2 id="ov-title">Provider AI</h2>
+        <p class="sub">Ikuti langkah 1-4. Pengaturan ini dipakai tombol Terjemahkan AI.</p>
       </div>
-      <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><i class="fi fi-sr-cross" aria-hidden="true"></i></button>
     </div>
     <div class="card-body">
       <div class="steps">
@@ -1010,7 +1013,7 @@ function showSettings(){
           </div>
         </section>
       </div>
-      <p class="note"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6z"/><path d="M12 9v4M12 16v.5"/></svg><span>API key disimpan di <code>ai-provider.json</code> di samping exe. Jangan bagikan file itu.</span></p>
+      <p class="note"><i class="fi fi-sr-shield" aria-hidden="true"></i><span>API key disimpan di <code>ai-provider.json</code> di samping exe. Jangan bagikan file itu.</span></p>
     </div>
     <div class="card-foot">
       <button id="ai-cancel" type="button" data-close>Batal</button>
@@ -1155,16 +1158,16 @@ function rejectAiRow(tab, uid){
 function showProviderNeeded(){
   showOverlay(`<div class="card modal-confirm" role="dialog" aria-modal="true" aria-labelledby="ov-title" aria-describedby="ov-desc">
     <div class="card-head">
-      <div class="titles"><h2 id="ov-title">Atur AI Provider dulu</h2></div>
-      <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <div class="titles"><h2 id="ov-title">Atur Provider AI dulu</h2></div>
+      <button class="x-close" type="button" data-close aria-label="Tutup" title="Tutup (Esc)"><i class="fi fi-sr-cross" aria-hidden="true"></i></button>
     </div>
     <div class="card-body">
-      <p id="ov-desc" class="confirm-copy">Terjemahkan AI butuh Base URL dan model. Buka Pengaturan untuk mengisi API key, menguji koneksi, dan memilih model. Setelah tersimpan, klik Terjemahkan AI lagi.</p>
+      <p id="ov-desc" class="confirm-copy">Terjemahkan AI butuh Base URL dan model. Buka menu Provider AI untuk mengisi API key, menguji koneksi, dan memilih model. Setelah tersimpan, klik Terjemahkan AI lagi.</p>
     </div>
     <div class="card-foot">
       <button type="button" data-close data-autofocus>Batal</button>
       <span class="grow"></span>
-      <button id="ov-provider-go" class="primary" type="button">Buka Pengaturan</button>
+      <button id="ov-provider-go" class="primary" type="button">Buka Provider AI</button>
     </div></div>`);
   $("#ov-provider-go").onclick = () => { hideOverlay(); showSettings(); };
 }
@@ -1177,7 +1180,7 @@ function startAiTranslate(tab){
   if (!targets.length){ setStatus("info", "Tidak ada baris menunggu di tampilan ini. Kosongkan filter atau cek draft yang sudah ada."); return; }
   if (!tab.po || !tab.hash){ setStatus("failed", "Hanya baca: tidak ada hash snapshot PO."); return; }
   const total = targets.length;
-  const catLabel = tab.category && tab.category !== "All" ? tab.category : "semua kategori";
+  const catLabel = tab.category && tab.category !== "Semua" ? tab.category : "semua kategori";
   let done = 0, warnCount = 0, stopped = false, failed = false, failMsg = "";
   state.translate = {stop:false, done:0, total};
   showOverlay(`<div class="card narrow modal-translate" role="dialog" aria-modal="true" aria-labelledby="tr-title">
@@ -1309,19 +1312,19 @@ const COMMANDS = [
   {group:"Terjemahan", label:"Coba simpan ulang", icon:"retry", key:"", run:() => { const t = state.tabs[state.active]; if (t?.pending) saveTab(t, false); }},
   {group:"Terjemahan", label:"Terjemahkan dengan AI", icon:"spark", key:"", run:() => { const t = state.tabs[state.active]; if (!t) return; if (!state.provider.base_url || !state.provider.model) showProviderNeeded(); else startAiTranslate(t); }},
   {group:"Terjemahan", label:"Cari teks atau uid", icon:"search", key:"Ctrl+F", run:() => { $("#search").focus(); $("#search").select(); }},
-  {group:"Tampilan", label:"Pengaturan AI Provider", icon:"gear", key:"", run:showSettings},
+  {group:"Tampilan", label:"Provider AI", icon:"gear", key:"", run:showSettings},
   {group:"Tampilan", label:"Ganti tema terang/gelap", icon:"theme", key:"", run:toggleTheme},
 ];
 const CMD_ICON = {
-  plus:'<path d="M12 5v14M5 12h14"/>',
-  folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-  search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
-  export:'<path d="M12 3v12"/><path d="M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
-  save:'<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>',
-  retry:'<path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5"/>',
-  spark:'<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/>',
-  gear:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
-  theme:'<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  plus:"fi-sr-plus",
+  folder:"fi-sr-folder",
+  search:"fi-sr-search",
+  export:"fi-sr-upload",
+  save:"fi-sr-disk",
+  retry:"fi-sr-rotate-right",
+  spark:"fi-sr-sparkles",
+  gear:"fi-sr-settings",
+  theme:"fi-sr-moon",
 };
 function toggleTheme(){
   state.theme = state.theme === "dark" ? "light" : "dark";
@@ -1343,7 +1346,7 @@ function showPalette(){
     items.forEach((c, n) => {
       if (c.group !== lastGroup){ lastGroup = c.group; html += `<div class="pal-group">${esc(c.group)}</div>`; }
       html += `<button type="button" class="palette-item ${n === sel ? "sel" : ""}" data-n="${n}" role="option" aria-selected="${n === sel}">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${CMD_ICON[c.icon] || ""}</svg>
+        <i class="fi ${CMD_ICON[c.icon] || "fi-sr-plus"}" aria-hidden="true"></i>
         <span class="pal-label">${esc(c.label)}</span>
         ${c.key ? `<kbd>${esc(c.key)}</kbd>` : ""}</button>`;
     });
@@ -1354,7 +1357,7 @@ function showPalette(){
   const run = (n) => { const items = list(); const c = items[n]; if (!c) return; hideOverlay(); c.run(); };
   showOverlay(`<div class="card narrow modal-palette" role="dialog" aria-modal="true" aria-labelledby="ov-title">
     <div class="pal-search">
-      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <i class="fi fi-sr-search" aria-hidden="true"></i>
       <input id="pal-input" type="text" placeholder="Ketik perintah..." aria-label="Cari perintah" autocomplete="off" spellcheck="false" data-autofocus>
       <kbd>Esc</kbd>
     </div>
@@ -1415,7 +1418,8 @@ document.addEventListener("keydown", (e) => {
   }
   else if (e.key === "Escape" && tab){ tab.search = ""; applyFilter(tab); render(); $("#queue")?.focus(); }
 });
-$("#btn-palette").onclick = showPalette;
+const paletteBtn = $("#btn-palette");
+if (paletteBtn) paletteBtn.onclick = showPalette;
 $("#btn-theme").onclick = toggleTheme;
 $("#btn-save").onclick = () => { const t = state.tabs[state.active]; if (t) saveTab(t, false); };
 $("#btn-retry").onclick = () => { const t = state.tabs[state.active]; if (t) saveTab(t, false); };
@@ -1492,8 +1496,61 @@ function loadDemo(){
   state.tabs.push(tab); state.active = 0;
 }
 
+/* ---------- smooth scroll (wheel, ala Lenis, tanpa dependency) ---------- */
+function initSmoothScroll(){
+  const STATE = new WeakMap();
+  const findScroller = (node) => {
+    if (node && node.nodeType !== 1) node = node.parentElement;
+    for (let el = node; el && el !== document.documentElement; el = el.parentElement){
+      if (el.scrollHeight <= el.clientHeight + 1) continue;
+      const oy = getComputedStyle(el).overflowY;
+      if (oy === "auto" || oy === "scroll") return el;
+    }
+    return document.scrollingElement;
+  };
+  const st = (el) => {
+    let s = STATE.get(el);
+    if (!s){
+      s = {cur: el.scrollTop, target: el.scrollTop, raf: 0};
+      el.addEventListener("scroll", () => {
+        // Sinkron saat scroll dari program/kode lain (scrollIntoView, q.scrollTop = ...), bukan dari animasi kita.
+        if (!s.raf && Math.abs(el.scrollTop - s.cur) > 2){ s.cur = el.scrollTop; s.target = el.scrollTop; }
+      }, {passive:true});
+      STATE.set(el, s);
+    }
+    return s;
+  };
+  const maxOf = (el) => Math.max(0, el.scrollHeight - el.clientHeight);
+  const tick = (el, s) => {
+    s.cur += (s.target - s.cur) * 0.22;
+    if (Math.abs(s.target - s.cur) < 0.5){ s.cur = s.target; s.raf = 0; el.scrollTop = s.cur; return; }
+    el.scrollTop = s.cur;
+    s.raf = requestAnimationFrame(() => tick(el, s));
+  };
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  document.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || reduced || Math.abs(e.deltaY) < 1) return;
+    const t = e.target;
+    if (t && t.closest && t.closest("textarea:not(#agent-prompt), input, select")) return;
+    const el = findScroller(t);
+    if (!el) return;
+    const s = st(el);
+    if (!s.raf && Math.abs(el.scrollTop - s.cur) > 2){ s.cur = el.scrollTop; s.target = el.scrollTop; }
+    const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    const base = s.raf ? s.target : el.scrollTop;
+    const max = maxOf(el);
+    // Tidak bisa scroll ke arah itu: biarkan native (overscroll ke parent tetap normal).
+    if ((base <= 0 && delta < 0) || (base >= max - 0.5 && delta > 0)) return;
+    e.preventDefault();
+    if (!s.raf) s.cur = el.scrollTop;
+    s.target = Math.max(0, Math.min(max, base + delta));
+    if (!s.raf) s.raf = requestAnimationFrame(() => tick(el, s));
+  }, {passive:false});
+}
+
 /* ---------- boot ---------- */
 (async () => {
+  initSmoothScroll();
   render();
   if (!inTauri){ loadDemo(); render(); return; }
   invoke("build_info").then((v) => { $("#build-info").textContent = v; }).catch(() => {});
